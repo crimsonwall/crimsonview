@@ -20,6 +20,7 @@ package com.crimsonwall.crimsonview.ui;
 import com.crimsonwall.crimsonview.ExtensionCrimsonView;
 import com.crimsonwall.crimsonview.redact.RedactConfig;
 import com.crimsonwall.crimsonview.redact.RedactEntry;
+import com.crimsonwall.crimsonview.redact.RedactStorage;
 import java.awt.Color;
 import java.awt.Component;
 import java.awt.Graphics2D;
@@ -27,6 +28,7 @@ import java.awt.GridBagConstraints;
 import java.awt.GridBagLayout;
 import java.awt.Insets;
 import java.awt.image.BufferedImage;
+import java.io.File;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.regex.Pattern;
@@ -39,6 +41,7 @@ import javax.swing.ImageIcon;
 import javax.swing.JButton;
 import javax.swing.JCheckBox;
 import javax.swing.JColorChooser;
+import javax.swing.JFileChooser;
 import javax.swing.JLabel;
 import javax.swing.JOptionPane;
 import javax.swing.JPanel;
@@ -68,6 +71,9 @@ public final class OptionsRedactPanel extends AbstractParamPanel {
     private static final long serialVersionUID = 1L;
     private static final int MAX_REGEX_RULES = 200;
 
+    /** Last directory used by the import/export file chooser. */
+    private static File lastImportExportDir;
+
     private final transient ExtensionCrimsonView extension;
 
     private JCheckBox enableCheckBox;
@@ -77,7 +83,11 @@ public final class OptionsRedactPanel extends AbstractParamPanel {
     private JCheckBox lightModeCheckBox;
     private JCheckBox optimizeSpaceCheckBox;
     private JCheckBox truncateLinesCheckBox;
+    private JCheckBox screenshotCaptionCheckBox;
+    private JCheckBox persistentAnnotationsCheckBox;
+    private JCheckBox wordWrapCheckBox;
     private JTextField maxWidthField;
+    private JTextField fontSizeField;
     private JButton pencilColorButton;
     private JButton highlightColorButton;
     private Color pencilColor;
@@ -186,6 +196,30 @@ public final class OptionsRedactPanel extends AbstractParamPanel {
                 Constant.messages.getString("crimsonview.options.truncatelines.tooltip"));
         generalPanel.add(truncateLinesCheckBox, gc);
 
+        gc.gridy = ++row;
+        gc.insets = new Insets(0, 4, 4, 4);
+        screenshotCaptionCheckBox =
+                new JCheckBox(Constant.messages.getString("crimsonview.options.screenshotcaption"));
+        screenshotCaptionCheckBox.setToolTipText(
+                Constant.messages.getString("crimsonview.options.screenshotcaption.tooltip"));
+        generalPanel.add(screenshotCaptionCheckBox, gc);
+
+        gc.gridy = ++row;
+        gc.insets = new Insets(0, 4, 4, 4);
+        persistentAnnotationsCheckBox =
+                new JCheckBox(Constant.messages.getString("crimsonview.options.persistentannotations"));
+        persistentAnnotationsCheckBox.setToolTipText(
+                Constant.messages.getString("crimsonview.options.persistentannotations.tooltip"));
+        generalPanel.add(persistentAnnotationsCheckBox, gc);
+
+        gc.gridy = ++row;
+        gc.insets = new Insets(0, 4, 4, 4);
+        wordWrapCheckBox =
+                new JCheckBox(Constant.messages.getString("crimsonview.options.wordwrap"));
+        wordWrapCheckBox.setToolTipText(
+                Constant.messages.getString("crimsonview.options.wordwrap.tooltip"));
+        generalPanel.add(wordWrapCheckBox, gc);
+
         // Annotation screenshot colours
         gc.gridy = ++row;
         gc.gridwidth = 1;
@@ -293,6 +327,30 @@ public final class OptionsRedactPanel extends AbstractParamPanel {
         replacementLabel.setLabelFor(replacementField);
         generalPanel.add(replacementField, gc);
 
+        // Font size field
+        gc.gridy = ++row;
+        gc.gridwidth = 1;
+        gc.gridx = 0;
+        gc.weightx = 0.0;
+        gc.insets = new Insets(4, 4, 4, 4);
+        JLabel fontSizeLabel =
+                new JLabel(Constant.messages.getString("crimsonview.options.fontsize"));
+        fontSizeLabel.setToolTipText(
+                Constant.messages.getString("crimsonview.options.fontsize.tooltip"));
+        generalPanel.add(fontSizeLabel, gc);
+
+        gc.gridx = 1;
+        gc.weightx = 1.0;
+        gc.insets = new Insets(4, 4, 4, 4);
+        fontSizeField = new JTextField(String.valueOf(RedactConfig.DEFAULT_FONT_SIZE), 4);
+        fontSizeField.setToolTipText(
+                Constant.messages.getString("crimsonview.options.fontsize.tooltip"));
+        fontSizeLabel.setLabelFor(fontSizeField);
+        generalPanel.add(fontSizeField, gc);
+
+        gc.gridwidth = 2;
+        gc.gridx = 0;
+
         add(generalPanel, gbc);
 
         gbc.gridy = 1;
@@ -330,6 +388,8 @@ public final class OptionsRedactPanel extends AbstractParamPanel {
                                 return String.class;
                             case 2:
                                 return Boolean.class;
+                            case 3:
+                                return String.class;
                             default:
                                 return Object.class;
                         }
@@ -343,6 +403,7 @@ public final class OptionsRedactPanel extends AbstractParamPanel {
         redactTable.getColumnModel().getColumn(0).setPreferredWidth(120);
         redactTable.getColumnModel().getColumn(1).setPreferredWidth(350);
         redactTable.getColumnModel().getColumn(2).setPreferredWidth(60);
+        redactTable.getColumnModel().getColumn(3).setPreferredWidth(120);
 
         // Click on the Enabled column header to toggle all rules on/off
         redactTable
@@ -407,8 +468,143 @@ public final class OptionsRedactPanel extends AbstractParamPanel {
                     }
                 });
         toolbar.add(removeButton);
+        toolbar.add(Box.createHorizontalStrut(8));
+
+        JButton importButton =
+                new JButton(
+                        Constant.messages.getString("crimsonview.options.regex.button.import"));
+        importButton.setToolTipText(
+                Constant.messages.getString("crimsonview.options.regex.button.import.tooltip"));
+        importButton.addActionListener(
+                e -> {
+                    JFileChooser chooser = new JFileChooser(lastImportExportDir);
+                    chooser.setFileFilter(
+                            new javax.swing.filechooser.FileNameExtensionFilter("XML Files", "xml"));
+                    if (chooser.showOpenDialog((Component) OptionsRedactPanel.this)
+                            == JFileChooser.APPROVE_OPTION) {
+                        File selected = chooser.getSelectedFile();
+                        lastImportExportDir = selected.getParentFile();
+                        try {
+                            List<RedactEntry> imported = RedactStorage.loadFromFile(selected);
+                            for (RedactEntry entry : imported) {
+                                tableModel.addEntry(entry);
+                            }
+                            updateConfigFromTable();
+                        } catch (Exception ex) {
+                            JOptionPane.showMessageDialog(
+                                    (Component) OptionsRedactPanel.this,
+                                    Constant.messages.getString(
+                                                    "crimsonview.options.regex.dialog.error")
+                                            + ": "
+                                            + ex.getMessage(),
+                                    Constant.messages.getString(
+                                            "crimsonview.options.regex.dialog.error"),
+                                    JOptionPane.ERROR_MESSAGE);
+                        }
+                    }
+                });
+        toolbar.add(importButton);
+        toolbar.add(Box.createHorizontalStrut(4));
+
+        JButton exportButton =
+                new JButton(
+                        Constant.messages.getString("crimsonview.options.regex.button.export"));
+        exportButton.setToolTipText(
+                Constant.messages.getString("crimsonview.options.regex.button.export.tooltip"));
+        exportButton.addActionListener(
+                e -> {
+                    JFileChooser chooser = new JFileChooser(lastImportExportDir);
+                    chooser.setFileFilter(
+                            new javax.swing.filechooser.FileNameExtensionFilter("XML Files", "xml"));
+                    if (chooser.showSaveDialog((Component) OptionsRedactPanel.this)
+                            == JFileChooser.APPROVE_OPTION) {
+                        File selected = chooser.getSelectedFile();
+                        if (!selected.getName().toLowerCase().endsWith(".xml")) {
+                            selected = new File(selected.getParentFile(), selected.getName() + ".xml");
+                        }
+                        lastImportExportDir = selected.getParentFile();
+                        try {
+                            RedactStorage.saveToFile(tableModel.getEntries(), selected);
+                        } catch (Exception ex) {
+                            JOptionPane.showMessageDialog(
+                                    (Component) OptionsRedactPanel.this,
+                                    Constant.messages.getString(
+                                                    "crimsonview.options.regex.dialog.error")
+                                            + ": "
+                                            + ex.getMessage(),
+                                    Constant.messages.getString(
+                                            "crimsonview.options.regex.dialog.error"),
+                                    JOptionPane.ERROR_MESSAGE);
+                        }
+                    }
+                });
+        toolbar.add(exportButton);
 
         panel.add(toolbar, gbc);
+
+        // Regex test panel
+        gbc.gridy = 2;
+        gbc.weighty = 0.0;
+        gbc.fill = GridBagConstraints.HORIZONTAL;
+        gbc.insets = new Insets(2, 4, 4, 4);
+
+        JPanel testPanel = new JPanel(new GridBagLayout());
+        testPanel.setOpaque(false);
+        GridBagConstraints tc = new GridBagConstraints();
+        tc.fill = GridBagConstraints.HORIZONTAL;
+        tc.anchor = GridBagConstraints.WEST;
+
+        tc.gridx = 0;
+        tc.gridy = 0;
+        tc.weightx = 0.0;
+        tc.insets = new Insets(0, 0, 0, 4);
+        JLabel sampleLabel =
+                new JLabel(Constant.messages.getString("crimsonview.options.regex.test.sample"));
+        testPanel.add(sampleLabel, tc);
+
+        JTextField sampleField = new JTextField(40);
+        tc.gridx = 1;
+        tc.weightx = 1.0;
+        tc.insets = new Insets(0, 0, 0, 4);
+        sampleLabel.setLabelFor(sampleField);
+        testPanel.add(sampleField, tc);
+
+        JLabel testResult = new JLabel(" ");
+        JButton testButton =
+                new JButton(Constant.messages.getString("crimsonview.options.regex.test.button"));
+        testButton.addActionListener(
+                e -> {
+                    int row = redactTable.getSelectedRow();
+                    if (row < 0) {
+                        testResult.setText(
+                                Constant.messages.getString("crimsonview.options.regex.test.noselection"));
+                        return;
+                    }
+                    RedactEntry entry = tableModel.getEntries().get(row);
+                    String sample = sampleField.getText();
+                    boolean matched = entry.matchesWithTimeout(sample);
+                    if (matched) {
+                        String replaced = sample.replaceAll(entry.getPattern(),
+                                extension.getRedactConfig().getReplacementForEntry(entry));
+                        testResult.setText(
+                                Constant.messages.getString("crimsonview.options.regex.test.match")
+                                        + " " + replaced);
+                    } else {
+                        testResult.setText(
+                                Constant.messages.getString("crimsonview.options.regex.test.nomatch"));
+                    }
+                });
+        tc.gridx = 2;
+        tc.weightx = 0.0;
+        tc.insets = new Insets(0, 0, 0, 4);
+        testPanel.add(testButton, tc);
+
+        tc.gridx = 3;
+        tc.weightx = 1.0;
+        tc.insets = new Insets(0, 0, 0, 0);
+        testPanel.add(testResult, tc);
+
+        panel.add(testPanel, gbc);
         return panel;
     }
 
@@ -520,7 +716,11 @@ public final class OptionsRedactPanel extends AbstractParamPanel {
         lightModeCheckBox.setSelected(config.isLightModeScreenshots());
         optimizeSpaceCheckBox.setSelected(config.isOptimizeScreenshotSpace());
         truncateLinesCheckBox.setSelected(config.isScreenshotTruncateLines());
+        screenshotCaptionCheckBox.setSelected(config.isScreenshotCaption());
+        persistentAnnotationsCheckBox.setSelected(config.isPersistentAnnotations());
+        wordWrapCheckBox.setSelected(config.isWordWrap());
         maxWidthField.setText(String.valueOf(config.getScreenshotMaxWidth()));
+        fontSizeField.setText(String.valueOf(config.getFontSize()));
         pencilColor = new Color(config.getPencilScreenshotColor(), true);
         highlightColor = new Color(config.getHighlightScreenshotColor(), true);
         updateColorButtonIcon(pencilColorButton, pencilColor);
@@ -539,6 +739,9 @@ public final class OptionsRedactPanel extends AbstractParamPanel {
         config.setLightModeScreenshots(lightModeCheckBox.isSelected());
         config.setOptimizeScreenshotSpace(optimizeSpaceCheckBox.isSelected());
         config.setScreenshotTruncateLines(truncateLinesCheckBox.isSelected());
+        config.setScreenshotCaption(screenshotCaptionCheckBox.isSelected());
+        config.setPersistentAnnotations(persistentAnnotationsCheckBox.isSelected());
+        config.setWordWrap(wordWrapCheckBox.isSelected());
 
         int maxWidth;
         try {
@@ -552,6 +755,18 @@ public final class OptionsRedactPanel extends AbstractParamPanel {
                     Constant.messages.getString("crimsonview.options.maxwidth.invalid"));
         }
         config.setScreenshotMaxWidth(maxWidth);
+
+        int fontSize;
+        try {
+            fontSize = Integer.parseInt(fontSizeField.getText().trim());
+        } catch (NumberFormatException e) {
+            fontSize = -1;
+        }
+        if (fontSize < RedactConfig.MIN_FONT_SIZE || fontSize > RedactConfig.MAX_FONT_SIZE) {
+            throw new IllegalArgumentException(
+                    Constant.messages.getString("crimsonview.options.fontsize.invalid"));
+        }
+        config.setFontSize(fontSize);
 
         config.setPencilScreenshotColor(pencilColor.getRGB());
         config.setHighlightScreenshotColor(highlightColor.getRGB());
@@ -583,7 +798,8 @@ public final class OptionsRedactPanel extends AbstractParamPanel {
         private final String[] columnNames = {
             Constant.messages.getString("crimsonview.options.regex.col.name"),
             Constant.messages.getString("crimsonview.options.regex.col.regex"),
-            Constant.messages.getString("crimsonview.options.regex.col.enabled")
+            Constant.messages.getString("crimsonview.options.regex.col.enabled"),
+            Constant.messages.getString("crimsonview.options.regex.col.replacement")
         };
 
         private transient List<RedactEntry> entries = new ArrayList<>();
@@ -618,6 +834,8 @@ public final class OptionsRedactPanel extends AbstractParamPanel {
                     return entry.getPattern();
                 case 2:
                     return Boolean.valueOf(entry.isEnabled());
+                case 3:
+                    return entry.getReplacement() != null ? entry.getReplacement() : "";
                 default:
                     return null;
             }
@@ -653,6 +871,10 @@ public final class OptionsRedactPanel extends AbstractParamPanel {
                     break;
                 case 2:
                     entry.setEnabled(((Boolean) value));
+                    break;
+                case 3:
+                    String replacement = (String) value;
+                    entry.setReplacement((replacement != null && !replacement.isEmpty()) ? replacement : null);
                     break;
                 default:
                     break;

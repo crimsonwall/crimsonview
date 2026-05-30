@@ -17,12 +17,15 @@
  */
 package com.crimsonwall.crimsonview.ui;
 
+import com.crimsonwall.crimsonview.db.AnnotationTable;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import javax.swing.text.SimpleAttributeSet;
 import javax.swing.text.StyleConstants;
 import javax.swing.text.StyledDocument;
@@ -89,6 +92,39 @@ public final class AnnotationStore {
     }
 
     /**
+     * Returns all unique history IDs currently held in the store.
+     *
+     * @return set of history IDs
+     */
+    public Set<Integer> getHistoryIds() {
+        Set<Integer> ids = new HashSet<>();
+        for (PaneKey key : store.keySet()) {
+            ids.add(key.historyId);
+        }
+        return ids;
+    }
+
+    /**
+     * Flushes all in-memory annotations to the session database (insert-only).
+     * The caller is responsible for deleting existing rows before calling this method.
+     *
+     * @param table the annotation database table
+     */
+    public void flushToDb(AnnotationTable table) {
+        if (table == null) {
+            return;
+        }
+        for (Map.Entry<PaneKey, List<TextAnnotation>> entry : store.entrySet()) {
+            PaneKey key = entry.getKey();
+            for (TextAnnotation ann : entry.getValue()) {
+                table.insert(key.historyId, key.isRequest,
+                        ann.getType().name(), ann.getStart(), ann.getLength(),
+                        ann.getColor().getRGB(), null);
+            }
+        }
+    }
+
+    /**
      * Applies a list of annotations to a {@link StyledDocument}, merging with existing character
      * attributes (e.g. syntax highlighting) rather than replacing them.
      */
@@ -104,6 +140,9 @@ public final class AnnotationStore {
             if (ann.getType() == TextAnnotation.Type.UNDERLINE) {
                 StyleConstants.setUnderline(attr, true);
                 StyleConstants.setForeground(attr, ann.getColor());
+            } else if (ann.getType() == TextAnnotation.Type.CALLOUT) {
+                StyleConstants.setBackground(attr, ann.getColor());
+                StyleConstants.setBold(attr, true);
             } else {
                 StyleConstants.setBackground(attr, ann.getColor());
             }

@@ -198,14 +198,13 @@ public final class BodyBeautifier {
 
         String input = body.length() > MAX_REDACT_INPUT ? body.substring(0, MAX_REDACT_INPUT) : body;
         input = sanitizeSentinels(input);
-        String wrappedReplacement = REDACT_START + config.getReplacementText() + REDACT_END;
 
-        List<int[]> merged = collectMergedRanges(input, activeEntries);
+        List<RedactionRange> merged = collectMergedRangesWithReplacement(input, activeEntries, config);
         if (merged.isEmpty()) {
             return body;
         }
 
-        StringBuilder result = buildRedactedString(input, merged, wrappedReplacement);
+        StringBuilder result = buildRedactedStringWithSentinels(input, merged);
         if (body.length() > MAX_REDACT_INPUT) {
             result.append(body, MAX_REDACT_INPUT, body.length());
         }
@@ -232,14 +231,13 @@ public final class BodyBeautifier {
 
         String input = body.length() > MAX_REDACT_INPUT ? body.substring(0, MAX_REDACT_INPUT) : body;
         input = sanitizeSentinels(input);
-        String replacement = config.getReplacementText();
 
-        List<int[]> merged = collectMergedRanges(input, activeEntries);
+        List<RedactionRange> merged = collectMergedRangesWithReplacement(input, activeEntries, config);
         if (merged.isEmpty()) {
             return body;
         }
 
-        StringBuilder result = buildRedactedString(input, merged, replacement);
+        StringBuilder result = buildRedactedStringPlain(input, merged);
         if (body.length() > MAX_REDACT_INPUT) {
             result.append(body, MAX_REDACT_INPUT, body.length());
         }
@@ -250,64 +248,45 @@ public final class BodyBeautifier {
 
     /**
      * Collects all regex match ranges from all active entries against {@code input}, then merges
-     * overlapping ranges. Matching is done on the original input so no rule can affect another.
+     * overlapping ranges. Each merged range carries its per-entry replacement text.
+     * Matching is done on the original input so no rule can affect another.
+     *
+     * @return sorted, merged list of {@link RedactionRange} instances
      */
-    private static List<int[]> collectMergedRanges(String input, List<RedactEntry> activeEntries) {
-        List<int[]> matches = new ArrayList<>(MAX_REDACT_MATCHES);
-        for (RedactEntry entry : activeEntries) {
-            Pattern p = entry.getCompiledPattern();
-            if (p == null) {
-                continue;
-            }
-            try {
-                Matcher m = p.matcher(input);
-                while (m.find()) {
-                    if (matches.size() >= MAX_REDACT_MATCHES) {
-                        break;
-                    }
-                    matches.add(new int[] {m.start(), m.end()});
-                }
-            } catch (Exception ignored) {
-            }
-            if (matches.size() >= MAX_REDACT_MATCHES) {
-                break;
-            }
-        }
-        if (matches.isEmpty()) {
-            return matches;
-        }
-        matches.sort(
-                (a, b) -> a[0] != b[0] ? Integer.compare(a[0], b[0]) : Integer.compare(b[1], a[1]));
-        List<int[]> merged = new ArrayList<>(matches.size());
-        for (int[] match : matches) {
-            if (merged.isEmpty()) {
-                merged.add(match);
-                continue;
-            }
-            int[] last = merged.get(merged.size() - 1);
-            if (match[0] <= last[1]) {
-                last[1] = Math.max(last[1], match[1]);
-            } else {
-                merged.add(match);
-            }
-        }
-        return merged;
+    private static List<RedactionRange> collectMergedRangesWithReplacement(
+            String input, List<RedactEntry> activeEntries, RedactConfig config) {
+        return RedactionRange.collectAndMerge(input, activeEntries, config, MAX_REDACT_MATCHES);
     }
 
-    /** Builds the redacted output string from the original input and a sorted, merged range list. */
-    private static StringBuilder buildRedactedString(
-            String input, List<int[]> merged, String replacement) {
+    /** Builds the redacted output string with sentinel-wrapped replacement for colour tracking. */
+    private static StringBuilder buildRedactedStringWithSentinels(
+            String input, List<RedactionRange> merged) {
         StringBuilder result = new StringBuilder(Math.min(input.length(), MAX_REDACT_INPUT * 2));
         int pos = 0;
-        int replacementLen = replacement.length();
-        for (int[] range : merged) {
-            int start = range[0];
-            int end = range[1];
-            if (start > pos) {
-                result.append(input, pos, start);
+        for (RedactionRange range : merged) {
+            if (range.start() > pos) {
+                result.append(input, pos, range.start());
             }
-            result.append(replacement);
-            pos = end;
+            result.append(REDACT_START).append(range.replacement()).append(REDACT_END);
+            pos = range.end();
+        }
+        if (pos < input.length()) {
+            result.append(input, pos, input.length());
+        }
+        return result;
+    }
+
+    /** Builds the redacted output string with plain replacement text (no sentinels). */
+    private static StringBuilder buildRedactedStringPlain(
+            String input, List<RedactionRange> merged) {
+        StringBuilder result = new StringBuilder(Math.min(input.length(), MAX_REDACT_INPUT * 2));
+        int pos = 0;
+        for (RedactionRange range : merged) {
+            if (range.start() > pos) {
+                result.append(input, pos, range.start());
+            }
+            result.append(range.replacement());
+            pos = range.end();
         }
         if (pos < input.length()) {
             result.append(input, pos, input.length());

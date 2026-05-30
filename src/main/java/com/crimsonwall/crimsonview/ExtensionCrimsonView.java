@@ -17,18 +17,25 @@
  */
 package com.crimsonwall.crimsonview;
 
+import com.crimsonwall.crimsonview.db.AnnotationTable;
 import com.crimsonwall.crimsonview.redact.RedactConfig;
 import com.crimsonwall.crimsonview.ui.CrimsonViewPanel;
 import com.crimsonwall.crimsonview.ui.OptionsRedactPanel;
+import com.crimsonwall.crimsonview.ui.PopupMenuItemOpenInCrimsonView;
 import java.net.URI;
 import java.net.URL;
 import javax.swing.ImageIcon;
 import javax.swing.SwingUtilities;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
+import org.parosproxy.paros.control.Control;
+import org.parosproxy.paros.control.Control.Mode;
 import org.parosproxy.paros.extension.AbstractPanel;
 import org.parosproxy.paros.extension.ExtensionAdaptor;
 import org.parosproxy.paros.extension.ExtensionHook;
+import org.parosproxy.paros.extension.SessionChangedListener;
+import org.parosproxy.paros.model.Model;
+import org.parosproxy.paros.model.Session;
 import org.parosproxy.paros.network.HttpMessage;
 import org.parosproxy.paros.view.AbstractParamPanel;
 import org.zaproxy.zap.extension.httppanel.DisplayedMessageChangedListener;
@@ -52,6 +59,7 @@ public final class ExtensionCrimsonView extends ExtensionAdaptor {
     private volatile CrimsonViewPanel httpPanel;
     private volatile OptionsRedactPanel optionsPanel;
     private volatile RedactConfig redactConfig;
+    private volatile AnnotationTable annotationTable;
 
     private static ImageIcon cachedIcon;
 
@@ -93,7 +101,57 @@ public final class ExtensionCrimsonView extends ExtensionAdaptor {
                     .getHookView()
                     .addResponsePanelDisplayedMessageChangedListener(messageChangedListener);
             extensionHook.getHookView().addOptionPanel((AbstractParamPanel) getOptionsPanel());
+
+            // Register popup menu for History/Sites context menu
+            extensionHook.getHookMenu().addPopupMenuItem(
+                    new PopupMenuItemOpenInCrimsonView(this));
         }
+
+        // Register annotation database table for session persistence
+        try {
+            annotationTable = new AnnotationTable();
+            Model.getSingleton().getDb().addDatabaseListener(annotationTable);
+        } catch (Exception e) {
+            LOGGER.warn("Could not register annotation database table", e);
+        }
+
+        // Hook session lifecycle to flush/load annotations
+        extensionHook.addSessionListener(new SessionChangedListener() {
+            @Override
+            public void sessionChanged(Session session) {
+                // New session loaded — clear in-memory stores; they will lazy-load from DB
+                CrimsonViewPanel panel = httpPanel;
+                if (panel != null) {
+                    panel.clearInMemoryStores();
+                }
+            }
+
+            @Override
+            public void sessionAboutToChange(Session session) {
+                // Session is about to close — flush current in-memory stores to DB
+                if (getRedactConfig().isPersistentAnnotations()) {
+                    CrimsonViewPanel panel = httpPanel;
+                    AnnotationTable table = annotationTable;
+                    if (panel != null && table != null) {
+                        try {
+                            panel.flushAnnotationsToDb(table);
+                        } catch (Exception e) {
+                            LOGGER.warn("Failed to flush annotations to database", e);
+                        }
+                    }
+                }
+            }
+
+            @Override
+            public void sessionScopeChanged(Session session) {
+                // no-op
+            }
+
+            @Override
+            public void sessionModeChanged(Mode mode) {
+                // no-op
+            }
+        });
 
         LOGGER.info("CrimsonView extension hooked successfully");
     }
@@ -106,12 +164,19 @@ public final class ExtensionCrimsonView extends ExtensionAdaptor {
     @Override
     public void unload() {
         super.unload();
+        if (annotationTable != null) {
+            try {
+                Model.getSingleton().getDb().removeDatabaseListener(annotationTable);
+            } catch (Exception ignored) {
+            }
+        }
         if (httpPanel != null) {
             httpPanel.cleanup();
         }
         httpPanel = null;
         optionsPanel = null;
         redactConfig = null;
+        annotationTable = null;
     }
 
     @Override
@@ -167,6 +232,15 @@ public final class ExtensionCrimsonView extends ExtensionAdaptor {
             redactConfig = new RedactConfig();
         }
         return redactConfig;
+    }
+
+    /**
+     * Returns the annotation database table, or {@code null} if not yet registered.
+     *
+     * @return the {@link AnnotationTable} instance
+     */
+    public AnnotationTable getAnnotationTable() {
+        return annotationTable;
     }
 
     /**

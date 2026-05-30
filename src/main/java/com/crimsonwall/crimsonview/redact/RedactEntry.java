@@ -47,6 +47,7 @@ public class RedactEntry {
     private String name;
     private String pattern;
     private boolean enabled;
+    private String replacement;
 
     /** Cached compiled pattern; {@code volatile} so reads are always fresh across threads. */
     private volatile transient Pattern compiledPattern;
@@ -63,20 +64,33 @@ public class RedactEntry {
      * Creates a default enabled entry with empty name and pattern.
      */
     public RedactEntry() {
-        this("", "", true);
+        this("", "", true, null);
     }
 
     /**
-     * Creates a new redaction rule.
+     * Creates a new redaction rule using the global replacement text.
      *
      * @param name    human-readable display name for this rule
      * @param pattern Java regex pattern string; compiled lazily on first access
      * @param enabled whether this rule is active
      */
     public RedactEntry(String name, String pattern, boolean enabled) {
+        this(name, pattern, enabled, null);
+    }
+
+    /**
+     * Creates a new redaction rule with an optional per-rule replacement label.
+     *
+     * @param name         human-readable display name for this rule
+     * @param pattern      Java regex pattern string; compiled lazily on first access
+     * @param enabled      whether this rule is active
+     * @param replacement  per-rule replacement text, or {@code null} to use the global default
+     */
+    public RedactEntry(String name, String pattern, boolean enabled, String replacement) {
         this.name = name;
         this.pattern = pattern;
         this.enabled = enabled;
+        this.replacement = replacement;
     }
 
     /** @return the display name of this rule */
@@ -112,6 +126,16 @@ public class RedactEntry {
     /** @param enabled whether this rule should be active */
     public void setEnabled(boolean enabled) {
         this.enabled = enabled;
+    }
+
+    /** @return the per-rule replacement text, or {@code null} to use the global default */
+    public String getReplacement() {
+        return replacement;
+    }
+
+    /** @param replacement per-rule replacement text, or {@code null} to use the global default */
+    public void setReplacement(String replacement) {
+        this.replacement = replacement;
     }
 
     /**

@@ -20,25 +20,32 @@ package com.crimsonwall.crimsonview.ui;
 import java.awt.Color;
 import java.util.Objects;
 
-/** Immutable record of a user-applied text annotation (underline or highlight). */
+/** Immutable record of a user-applied text annotation (underline, highlight, or callout). */
 public final class TextAnnotation {
 
     /** Annotation type. */
     public enum Type {
         UNDERLINE,
-        HIGHLIGHT
+        HIGHLIGHT,
+        CALLOUT
     }
 
     private final int start;
     private final int length;
     private final Type type;
     private final Color color;
+    private final String label;
 
     public TextAnnotation(int start, int length, Type type, Color color) {
+        this(start, length, type, color, null);
+    }
+
+    public TextAnnotation(int start, int length, Type type, Color color, String label) {
         this.start = start;
         this.length = length;
         this.type = Objects.requireNonNull(type);
         this.color = Objects.requireNonNull(color);
+        this.label = label;
     }
 
     public int getStart() {
@@ -57,6 +64,11 @@ public final class TextAnnotation {
         return color;
     }
 
+    /** @return the callout label (e.g. "①"), or {@code null} for non-callout annotations */
+    public String getLabel() {
+        return label;
+    }
+
     @Override
     public boolean equals(Object o) {
         if (this == o) return true;
@@ -65,11 +77,12 @@ public final class TextAnnotation {
         return start == that.start
                 && length == that.length
                 && type == that.type
-                && Objects.equals(color, that.color);
+                && Objects.equals(color, that.color)
+                && Objects.equals(label, that.label);
     }
 
     @Override
     public int hashCode() {
-        return Objects.hash(start, length, type, color);
+        return Objects.hash(start, length, type, color, label);
     }
 }

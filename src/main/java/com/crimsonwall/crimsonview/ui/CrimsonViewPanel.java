@@ -56,14 +56,17 @@ import javax.swing.Box;
 import javax.swing.BoxLayout;
 import javax.swing.ImageIcon;
 import javax.swing.JButton;
+import javax.swing.JCheckBox;
 import javax.swing.JColorChooser;
 import javax.swing.JFileChooser;
 import javax.swing.JLabel;
 import javax.swing.JMenuItem;
+import javax.swing.JOptionPane;
 import javax.swing.JPanel;
 import javax.swing.JPopupMenu;
 import javax.swing.JScrollPane;
 import javax.swing.JSplitPane;
+import javax.swing.JTextField;
 import javax.swing.JTextPane;
 import javax.swing.JToggleButton;
 import javax.swing.JViewport;
@@ -71,9 +74,11 @@ import javax.swing.SwingUtilities;
 import javax.swing.Timer;
 import javax.swing.event.AncestorEvent;
 import javax.swing.event.AncestorListener;
+import javax.swing.SizeRequirements;
 import javax.swing.text.AttributeSet;
 import javax.swing.text.AbstractDocument;
 import javax.swing.text.LabelView;
+import javax.swing.text.SimpleAttributeSet;
 import javax.swing.text.StyleConstants;
 import javax.swing.text.StyledDocument;
 import javax.swing.text.StyledEditorKit;
@@ -173,12 +178,18 @@ public final class CrimsonViewPanel extends AbstractPanel {
     private transient boolean lastFocusedIsRequest = true;
     private transient boolean currentLightMode = false;
 
-    private enum AnnotationMode { NONE, PENCIL, HIGHLIGHTER }
+    private enum AnnotationMode { NONE, PENCIL, HIGHLIGHTER, CALLOUT }
     private transient AnnotationMode annotationMode = AnnotationMode.NONE;
     private transient Color annotationColor = Color.YELLOW;
+    private transient int calloutCounter = 0;
     private JToggleButton pencilButton;
     private JToggleButton highlighterButton;
+    private JToggleButton calloutButton;
     private JButton colorButton;
+    private JPanel findBar;
+    private JTextField findField;
+    private JCheckBox findMatchCaseCheckBox;
+    private transient List<int[]> searchHighlightRanges = new ArrayList<>();
 
     /**
      * Constructs the main display panel.
@@ -197,8 +208,8 @@ public final class CrimsonViewPanel extends AbstractPanel {
         } else {
             this.renderer = new HttpMessageRenderer();
         }
-        this.renderer.initAttributes();
         this.renderer.setRedactConfig(extension.getRedactConfig());
+        this.renderer.initAttributes();
 
         initialize();
         setIcon(ExtensionCrimsonView.getIcon());
@@ -210,12 +221,20 @@ public final class CrimsonViewPanel extends AbstractPanel {
 
         add(createToolbar(), BorderLayout.NORTH);
 
+        // Find bar (hidden by default, toggled with Ctrl+F)
+        initFindBar();
+        add(findBar, BorderLayout.SOUTH);
+
         requestPanel = createHalfPanel("crimsonview.panel.request.label", true);
         responsePanel = createHalfPanel("crimsonview.panel.response.label", false);
 
         splitPane = buildSplitPane();
-        add(splitPane, BorderLayout.CENTER);
-        add(createStatusBar(), BorderLayout.SOUTH);
+
+        // Main content area: find bar on top, split pane in center, status bar at bottom
+        JPanel contentArea = new JPanel(new BorderLayout());
+        contentArea.add(splitPane, BorderLayout.CENTER);
+        contentArea.add(createStatusBar(), BorderLayout.SOUTH);
+        add(contentArea, BorderLayout.CENTER);
 
         updateToggleIcon();
 
@@ -385,6 +404,7 @@ public final class CrimsonViewPanel extends AbstractPanel {
             if (pencilButton.isSelected()) {
                 annotationMode = AnnotationMode.PENCIL;
                 highlighterButton.setSelected(false);
+                calloutButton.setSelected(false);
             } else {
                 annotationMode = AnnotationMode.NONE;
             }
@@ -400,11 +420,28 @@ public final class CrimsonViewPanel extends AbstractPanel {
             if (highlighterButton.isSelected()) {
                 annotationMode = AnnotationMode.HIGHLIGHTER;
                 pencilButton.setSelected(false);
+                calloutButton.setSelected(false);
             } else {
                 annotationMode = AnnotationMode.NONE;
             }
         });
         westButtons.add(highlighterButton);
+        westButtons.add(Box.createHorizontalStrut(2));
+
+        calloutButton = new JToggleButton("Callout");
+        calloutButton.setToolTipText(
+                Constant.messages.getString("crimsonview.button.callout.tooltip"));
+        calloutButton.setFocusPainted(false);
+        calloutButton.addActionListener(e -> {
+            if (calloutButton.isSelected()) {
+                annotationMode = AnnotationMode.CALLOUT;
+                pencilButton.setSelected(false);
+                highlighterButton.setSelected(false);
+            } else {
+                annotationMode = AnnotationMode.NONE;
+            }
+        });
+        westButtons.add(calloutButton);
         westButtons.add(Box.createHorizontalStrut(2));
 
         JButton resetAnnotationsButton = new JButton("Reset");
@@ -422,6 +459,15 @@ public final class CrimsonViewPanel extends AbstractPanel {
         redactButton.setFocusPainted(false);
         redactButton.addActionListener(e -> redactSelection());
         westButtons.add(redactButton);
+        westButtons.add(Box.createHorizontalStrut(2));
+
+        JButton redactAllButton =
+                new JButton(Constant.messages.getString("crimsonview.button.redactall"));
+        redactAllButton.setToolTipText(
+                Constant.messages.getString("crimsonview.button.redactall.tooltip"));
+        redactAllButton.setFocusPainted(false);
+        redactAllButton.addActionListener(e -> redactAllOccurrences());
+        westButtons.add(redactAllButton);
 
         bar.add(westButtons, BorderLayout.WEST);
 
@@ -437,6 +483,45 @@ public final class CrimsonViewPanel extends AbstractPanel {
         toggleButton.setFocusPainted(false);
         toggleButton.addActionListener(e -> toggleLayout());
         buttons.add(toggleButton);
+        buttons.add(Box.createHorizontalStrut(4));
+
+        JButton zoomOutButton = new JButton("−");
+        zoomOutButton.setToolTipText("Decrease font size");
+        zoomOutButton.setFocusPainted(false);
+        zoomOutButton.addActionListener(e -> {
+            RedactConfig cfg = extension.getRedactConfig();
+            if (cfg.getFontSize() > RedactConfig.MIN_FONT_SIZE) {
+                cfg.setFontSize(cfg.getFontSize() - 1);
+                refresh();
+            }
+        });
+        buttons.add(zoomOutButton);
+        buttons.add(Box.createHorizontalStrut(2));
+
+        JButton zoomInButton = new JButton("+");
+        zoomInButton.setToolTipText("Increase font size");
+        zoomInButton.setFocusPainted(false);
+        zoomInButton.addActionListener(e -> {
+            RedactConfig cfg = extension.getRedactConfig();
+            if (cfg.getFontSize() < RedactConfig.MAX_FONT_SIZE) {
+                cfg.setFontSize(cfg.getFontSize() + 1);
+                refresh();
+            }
+        });
+        buttons.add(zoomInButton);
+        buttons.add(Box.createHorizontalStrut(4));
+
+        JToggleButton wordWrapButton = new JToggleButton("Wrap");
+        wordWrapButton.setToolTipText(
+                Constant.messages.getString("crimsonview.button.wordwrap.tooltip"));
+        wordWrapButton.setFocusPainted(false);
+        wordWrapButton.setSelected(extension.getRedactConfig().isWordWrap());
+        wordWrapButton.addActionListener(e -> {
+            boolean wrap = wordWrapButton.isSelected();
+            extension.getRedactConfig().setWordWrap(wrap);
+            applyWordWrap(wrap);
+        });
+        buttons.add(wordWrapButton);
         buttons.add(Box.createHorizontalStrut(4));
 
         JButton screenshotButton =
@@ -466,6 +551,248 @@ public final class CrimsonViewPanel extends AbstractPanel {
         statusLabel.setBorder(BorderFactory.createEmptyBorder(2, 6, 2, 4));
         bar.add(statusLabel, BorderLayout.WEST);
         return bar;
+    }
+
+    /**
+     * Initialises the collapsible find bar (hidden by default, toggled with Ctrl+F).
+     */
+    private void initFindBar() {
+        findBar = new JPanel(new BorderLayout());
+        findBar.setBackground(getToolbarBgColor());
+        findBar.setBorder(BorderFactory.createMatteBorder(1, 0, 0, 0, new Color(30, 33, 40)));
+        findBar.setVisible(false);
+
+        JPanel inner = new JPanel();
+        inner.setLayout(new BoxLayout(inner, BoxLayout.X_AXIS));
+        inner.setOpaque(false);
+        inner.setBorder(BorderFactory.createEmptyBorder(2, 6, 2, 4));
+
+        inner.add(new JLabel(Constant.messages.getString("crimsonview.find.label") + " "));
+        findField = new JTextField(30);
+        findField.addActionListener(e -> performSearch(false));
+        inner.add(findField);
+        inner.add(Box.createHorizontalStrut(4));
+
+        JButton nextButton = new JButton(Constant.messages.getString("crimsonview.find.next"));
+        nextButton.addActionListener(e -> performSearch(false));
+        inner.add(nextButton);
+        inner.add(Box.createHorizontalStrut(2));
+
+        JButton prevButton = new JButton(Constant.messages.getString("crimsonview.find.prev"));
+        prevButton.addActionListener(e -> performSearch(true));
+        inner.add(prevButton);
+        inner.add(Box.createHorizontalStrut(2));
+
+        findMatchCaseCheckBox = new JCheckBox(
+                Constant.messages.getString("crimsonview.find.matchcase"));
+        findMatchCaseCheckBox.setOpaque(false);
+        inner.add(findMatchCaseCheckBox);
+        inner.add(Box.createHorizontalStrut(8));
+
+        JButton closeButton = new JButton(Constant.messages.getString("crimsonview.find.close"));
+        closeButton.addActionListener(e -> {
+            findBar.setVisible(false);
+            clearSearchHighlights();
+            revalidate();
+        });
+        inner.add(closeButton);
+
+        findBar.add(inner, BorderLayout.WEST);
+
+        // Ctrl+F key binding
+        javax.swing.KeyStroke findKeyStroke =
+                javax.swing.KeyStroke.getKeyStroke(java.awt.event.KeyEvent.VK_F,
+                        java.awt.Toolkit.getDefaultToolkit().getMenuShortcutKeyMaskEx());
+        getInputMap(javax.swing.JComponent.WHEN_ANCESTOR_OF_FOCUSED_COMPONENT)
+                .put(findKeyStroke, "toggleFindBar");
+        getActionMap().put("toggleFindBar", new javax.swing.AbstractAction() {
+            @Override
+            public void actionPerformed(java.awt.event.ActionEvent e) {
+                findBar.setVisible(!findBar.isVisible());
+                if (findBar.isVisible()) {
+                    findField.requestFocusInWindow();
+                } else {
+                    clearSearchHighlights();
+                }
+                revalidate();
+            }
+        });
+    }
+
+    /**
+     * Performs a text search in the currently focused pane, applying temporary highlights.
+     *
+     * @param backwards if {@code true}, search backwards from the current caret position
+     */
+    private void performSearch(boolean backwards) {
+        String query = findField.getText();
+        if (query == null || query.isEmpty()) return;
+
+        JTextPane pane = lastFocusedIsRequest ? requestPane : responsePane;
+        clearSearchHighlights();
+
+        String text;
+        try {
+            text = pane.getStyledDocument().getText(0, pane.getStyledDocument().getLength());
+        } catch (Exception e) {
+            return;
+        }
+
+        String searchText = findMatchCaseCheckBox.isSelected() ? text : text.toLowerCase();
+        String searchQuery = findMatchCaseCheckBox.isSelected() ? query : query.toLowerCase();
+
+        // Find all matches and highlight them
+        SimpleAttributeSet searchAttr = new SimpleAttributeSet();
+        StyleConstants.setBackground(searchAttr, new Color(255, 200, 0));
+
+        int pos = 0;
+        while ((pos = searchText.indexOf(searchQuery, pos)) != -1) {
+            pane.getStyledDocument().setCharacterAttributes(pos, query.length(), searchAttr, false);
+            searchHighlightRanges.add(new int[]{pos, query.length()});
+            pos += query.length();
+        }
+
+        if (searchHighlightRanges.isEmpty()) {
+            statusLabel.setText(Constant.messages.getString("crimsonview.find.nomatch"));
+            return;
+        }
+
+        // Jump to next/previous match from caret
+        int caret = pane.getCaretPosition();
+        if (!backwards) {
+            for (int[] range : searchHighlightRanges) {
+                if (range[0] >= caret) {
+                    pane.setCaretPosition(range[0]);
+                    try { pane.scrollRectToVisible(pane.modelToView(range[0])); } catch (Exception ignored) {}
+                    return;
+                }
+            }
+            // Wrap around
+            pane.setCaretPosition(searchHighlightRanges.get(0)[0]);
+        } else {
+            for (int i = searchHighlightRanges.size() - 1; i >= 0; i--) {
+                if (searchHighlightRanges.get(i)[0] < caret) {
+                    pane.setCaretPosition(searchHighlightRanges.get(i)[0]);
+                    try { pane.scrollRectToVisible(pane.modelToView(searchHighlightRanges.get(i)[0])); } catch (Exception ignored) {}
+                    return;
+                }
+            }
+            pane.setCaretPosition(searchHighlightRanges.get(searchHighlightRanges.size() - 1)[0]);
+        }
+    }
+
+    /** Clears all temporary search highlights from the active pane. */
+    private void clearSearchHighlights() {
+        if (searchHighlightRanges.isEmpty()) {
+            return;
+        }
+        searchHighlightRanges.clear();
+        // Re-render only the active pane to clear highlights
+        HttpMessage msg = currentMessage;
+        if (msg != null) {
+            try {
+                boolean isReq = lastFocusedIsRequest;
+                JTextPane pane = isReq ? requestPane : responsePane;
+                if (isReq) {
+                    renderer.renderRequest(pane.getStyledDocument(),
+                            msg.getRequestHeader(), (HttpBody) msg.getRequestBody());
+                } else {
+                    renderer.renderResponse(pane.getStyledDocument(),
+                            msg.getResponseHeader(), (HttpBody) msg.getResponseBody());
+                }
+
+                int historyId = getHistoryId(msg);
+                if (historyId >= 0) {
+                    List<TextAnnotation> anns = annotationStore.getAnnotations(historyId, isReq);
+                    if (!anns.isEmpty()) AnnotationStore.applyToDocument(pane.getStyledDocument(), anns);
+
+                    String replacementText = extension.getRedactConfig().getReplacementText();
+                    List<int[]> reds = manualRedactStore.getRedactions(historyId, isReq);
+                    if (!reds.isEmpty()) ManualRedactStore.applyToDocument(pane.getStyledDocument(), reds, renderer.getAttrRedacted(), replacementText);
+                }
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    /**
+     * Creates a StyledEditorKit that forces word wrapping at the pane width, using the same
+     * custom ParagraphView/LabelView approach as the off-screen screenshot panes.
+     */
+    private static StyledEditorKit createWrappingEditorKit() {
+        return new StyledEditorKit() {
+            @Override
+            public ViewFactory getViewFactory() {
+                return new ViewFactory() {
+                    @Override
+                    public View create(javax.swing.text.Element elem) {
+                        String kind = elem.getName();
+                        if (kind != null) {
+                            switch (kind) {
+                                case AbstractDocument.ContentElementName:
+                                    return new LabelView(elem) {
+                                        @Override
+                                        public float getMinimumSpan(int axis) {
+                                            return axis == View.X_AXIS
+                                                    ? 0f
+                                                    : super.getMinimumSpan(axis);
+                                        }
+
+                                        @Override
+                                        public int getBreakWeight(int axis, float len, float shape) {
+                                            return axis == View.X_AXIS
+                                                    ? View.ExcellentBreakWeight
+                                                    : super.getBreakWeight(axis, len, shape);
+                                        }
+
+                                        @Override
+                                        public View breakView(
+                                                int axis, int p0, float pos, float len) {
+                                            return axis == View.X_AXIS
+                                                    ? this
+                                                    : super.breakView(axis, p0, pos, len);
+                                        }
+                                    };
+                                case AbstractDocument.ParagraphElementName:
+                                    return new javax.swing.text.ParagraphView(elem) {
+                                        @Override
+                                        protected SizeRequirements calculateMinorAxisRequirements(
+                                                int axis, SizeRequirements r) {
+                                            if (r == null) r = new SizeRequirements();
+                                            float pref = layoutPool.getPreferredSpan(axis);
+                                            float min = layoutPool.getMinimumSpan(axis);
+                                            r.minimum = Math.max((int) min, 0);
+                                            r.preferred = Math.max((int) pref, 0);
+                                            r.maximum = Integer.MAX_VALUE;
+                                            r.alignment = 0.5f;
+                                            return r;
+                                        }
+                                    };
+                                case AbstractDocument.SectionElementName:
+                                    return new javax.swing.text.BoxView(elem, View.Y_AXIS);
+                                case StyleConstants.ComponentElementName:
+                                    return new javax.swing.text.ComponentView(elem);
+                                case StyleConstants.IconElementName:
+                                    return new javax.swing.text.IconView(elem);
+                            }
+                        }
+                        return new LabelView(elem);
+                    }
+                };
+            }
+        };
+    }
+
+    /**
+     * Applies or removes word wrapping on the live request/response panes.
+     * Changing the editor kit clears the document, so a refresh follows.
+     */
+    private void applyWordWrap(boolean wrap) {
+        StyledEditorKit kit = wrap ? createWrappingEditorKit() : new StyledEditorKit();
+        requestPane.setEditorKit(kit);
+        responsePane.setEditorKit(wrap ? createWrappingEditorKit() : new StyledEditorKit());
+        // Re-render after kit change
+        refresh();
     }
 
     /**
@@ -523,6 +850,7 @@ public final class CrimsonViewPanel extends AbstractPanel {
             return;
         }
         currentMessage = msg;
+        calloutCounter = 0;
         try {
             StyledDocument reqDoc = requestPane.getStyledDocument();
             StyledDocument respDoc = responsePane.getStyledDocument();
@@ -533,6 +861,17 @@ public final class CrimsonViewPanel extends AbstractPanel {
             // Re-apply stored annotations for this message
             int historyId = getHistoryId(msg);
             if (historyId >= 0) {
+                // Load from session database if persistent annotations are enabled
+                com.crimsonwall.crimsonview.db.AnnotationTable dbTable =
+                        extension.getAnnotationTable();
+                if (dbTable != null && extension.getRedactConfig().isPersistentAnnotations()) {
+                    // Clear in-memory for this message, then load from DB
+                    annotationStore.clearAnnotations(historyId, true);
+                    annotationStore.clearAnnotations(historyId, false);
+                    manualRedactStore.clearRedactions(historyId, true);
+                    manualRedactStore.clearRedactions(historyId, false);
+                    loadAnnotationsFromDb(historyId, dbTable);
+                }
                 List<TextAnnotation> reqAnns = annotationStore.getAnnotations(historyId, true);
                 if (!reqAnns.isEmpty()) {
                     AnnotationStore.applyToDocument(reqDoc, reqAnns);
@@ -599,6 +938,80 @@ public final class CrimsonViewPanel extends AbstractPanel {
     }
 
     /**
+     * Displays the given message and focuses the CrimsonView tab in ZAP's work panel.
+     *
+     * @param msg the HTTP message to display
+     */
+    public void displayMessageAndFocus(HttpMessage msg) {
+        setTabFocus();
+        displayMessage(msg);
+    }
+
+    /**
+     * Flushes all in-memory annotations and manual redactions to the session database.
+     * Called when the session is about to change and persistent annotations are enabled.
+     *
+     * @param table the annotation database table
+     */
+    public void flushAnnotationsToDb(com.crimsonwall.crimsonview.db.AnnotationTable table) {
+        if (table == null || !extension.getRedactConfig().isPersistentAnnotations()) {
+            return;
+        }
+        // Collect all history IDs from both stores and delete existing rows centrally
+        java.util.Set<Integer> allIds = new java.util.HashSet<>();
+        allIds.addAll(annotationStore.getHistoryIds());
+        allIds.addAll(manualRedactStore.getHistoryIds());
+        for (int id : allIds) {
+            table.deleteByHistoryId(id);
+        }
+        // Insert from both stores
+        annotationStore.flushToDb(table);
+        manualRedactStore.flushToDb(table);
+    }
+
+    /**
+     * Loads annotations and manual redactions for the given history ID from the session database
+     * into the in-memory stores. Called when displaying a message with persistent annotations enabled.
+     *
+     * @param historyId the history ID to load annotations for
+     * @param table     the annotation database table
+     */
+    public void loadAnnotationsFromDb(int historyId,
+                                      com.crimsonwall.crimsonview.db.AnnotationTable table) {
+        if (table == null || !extension.getRedactConfig().isPersistentAnnotations()) {
+            return;
+        }
+        java.util.List<Object[]> rows = table.selectByHistoryId(historyId);
+        for (Object[] row : rows) {
+            boolean isRequest = (Boolean) row[0];
+            String type = (String) row[1];
+            int startPos = (Integer) row[2];
+            int length = (Integer) row[3];
+            int colorRgb = (Integer) row[4];
+            String replacement = (String) row[5];
+
+            if ("MANUAL_REDACT".equals(type)) {
+                manualRedactStore.addRedaction(historyId, isRequest, startPos, length);
+            } else {
+                TextAnnotation.Type annType;
+                try {
+                    annType = TextAnnotation.Type.valueOf(type);
+                } catch (IllegalArgumentException e) {
+                    continue;
+                }
+                annotationStore.addAnnotation(historyId, isRequest,
+                        new TextAnnotation(startPos, length, annType, new Color(colorRgb, true)));
+            }
+        }
+    }
+
+    /** Clears all in-memory annotation and manual redaction stores. Called on session change. */
+    public void clearInMemoryStores() {
+        annotationStore.clearAll();
+        manualRedactStore.clearAll();
+    }
+
+    /**
      * Re-renders the current message after a configuration change (e.g. redaction settings
      * updated or light mode toggled).
      */
@@ -615,11 +1028,15 @@ public final class CrimsonViewPanel extends AbstractPanel {
                 } else {
                     renderer = new HttpMessageRenderer();
                 }
+                renderer.setRedactConfig(extension.getRedactConfig());
                 renderer.initAttributes();
                 updateUIColors();
+            } else {
+                // Always re-apply config and re-init attributes (font size may have changed)
+                renderer.setRedactConfig(extension.getRedactConfig());
+                renderer.initAttributes();
             }
 
-            renderer.setRedactConfig(extension.getRedactConfig());
             displayMessage(msg);
         }
     }
@@ -743,18 +1160,33 @@ public final class CrimsonViewPanel extends AbstractPanel {
         int start = Math.min(selStart, selEnd);
         int length = Math.abs(selEnd - selStart);
 
-        TextAnnotation.Type type =
-                (annotationMode == AnnotationMode.PENCIL)
-                        ? TextAnnotation.Type.UNDERLINE
-                        : TextAnnotation.Type.HIGHLIGHT;
+        TextAnnotation.Type type;
+        String label = null;
+        if (annotationMode == AnnotationMode.PENCIL) {
+            type = TextAnnotation.Type.UNDERLINE;
+        } else if (annotationMode == AnnotationMode.CALLOUT) {
+            type = TextAnnotation.Type.CALLOUT;
+            calloutCounter++;
+            label = toCircledNumber(calloutCounter);
+        } else {
+            type = TextAnnotation.Type.HIGHLIGHT;
+        }
 
-        TextAnnotation annotation = new TextAnnotation(start, length, type, annotationColor);
+        TextAnnotation annotation = new TextAnnotation(start, length, type, annotationColor, label);
         annotationStore.addAnnotation(historyId, isRequest, annotation);
 
         AnnotationStore.applyToDocument(pane.getStyledDocument(), List.of(annotation));
 
         // Clear selection after applying
         pane.setCaretPosition(start);
+    }
+
+    /** Converts a number to a circled Unicode digit (①②③…⑳). Supports 1-20. */
+    private static String toCircledNumber(int n) {
+        if (n >= 1 && n <= 20) {
+            return new String(new int[]{0x2460 + n - 1}, 0, 1);
+        }
+        return String.valueOf(n);
     }
 
     /**
@@ -770,6 +1202,7 @@ public final class CrimsonViewPanel extends AbstractPanel {
         annotationStore.clearAnnotations(historyId, false);
         manualRedactStore.clearRedactions(historyId, true);
         manualRedactStore.clearRedactions(historyId, false);
+        calloutCounter = 0;
 
         // Re-render to remove annotation styling
         displayMessage(msg);
@@ -822,6 +1255,79 @@ public final class CrimsonViewPanel extends AbstractPanel {
         pane.setCaretPosition(start);
         statusLabel.setText(
                 Constant.messages.getString("crimsonview.status.redacted"));
+    }
+
+    /**
+     * Finds all occurrences of the currently selected text in the active pane and redacts them all.
+     */
+    private void redactAllOccurrences() {
+        boolean isRequest = lastFocusedIsRequest;
+        JTextPane pane = isRequest ? requestPane : responsePane;
+        int selStart = pane.getSelectionStart();
+        int selEnd = pane.getSelectionEnd();
+        if (selStart == selEnd) return;
+
+        HttpMessage msg = currentMessage;
+        if (msg == null) return;
+        int historyId = getHistoryId(msg);
+        if (historyId < 0) {
+            statusLabel.setText(
+                    Constant.messages.getString("crimsonview.status.cannotannotate"));
+            return;
+        }
+
+        String selectedText;
+        try {
+            selectedText = pane.getStyledDocument().getText(selStart, selEnd - selStart);
+        } catch (Exception e) {
+            return;
+        }
+        if (selectedText.isEmpty()) return;
+
+        String replacementText = extension.getRedactConfig().getReplacementText();
+        String fullText;
+        try {
+            fullText = pane.getStyledDocument().getText(0, pane.getStyledDocument().getLength());
+        } catch (Exception e) {
+            return;
+        }
+
+        // Find all occurrences in the current document and apply end-to-start
+        List<int[]> positions = new ArrayList<>();
+        int pos = 0;
+        while ((pos = fullText.indexOf(selectedText, pos)) != -1) {
+            positions.add(new int[]{pos, selectedText.length()});
+            pos += selectedText.length();
+        }
+
+        if (positions.isEmpty()) return;
+
+        // Sort end-to-start for safe document mutation
+        positions.sort((a, b) -> Integer.compare(b[0], a[0]));
+
+        StyledDocument doc = pane.getStyledDocument();
+        for (int[] r : positions) {
+            try {
+                doc.remove(r[0], r[1]);
+                doc.insertString(r[0], replacementText, renderer.getAttrRedacted());
+            } catch (Exception ignored) {
+            }
+        }
+
+        // Store each redaction in original-position space
+        List<int[]> existing = manualRedactStore.getRedactions(historyId, isRequest);
+        int replacementLen = replacementText.length();
+        pos = 0;
+        while ((pos = fullText.indexOf(selectedText, pos)) != -1) {
+            int origPos = toOriginalPosition(pos, existing, replacementLen);
+            manualRedactStore.addRedaction(historyId, isRequest, origPos, selectedText.length());
+            pos += selectedText.length();
+        }
+
+        pane.setCaretPosition(0);
+        statusLabel.setText(String.format(
+                Constant.messages.getString("crimsonview.status.redactedalloccurrences"),
+                positions.size()));
     }
 
     /**
@@ -898,6 +1404,26 @@ public final class CrimsonViewPanel extends AbstractPanel {
      * @param textPane       the text pane to attach the menu to
      * @param isRequestPane  {@code true} for the request pane (adds cURL and resend items)
      */
+    /**
+     * Shows a decoded result in a dialog with a copy-to-clipboard button.
+     */
+    private void showDecodedResult(String result) {
+        if (result == null) return;
+        javax.swing.JTextArea textArea = new javax.swing.JTextArea(result, 15, 60);
+        textArea.setEditable(false);
+        textArea.setFont(new Font("Monospaced", Font.PLAIN, 12));
+        javax.swing.JScrollPane scrollPane = new javax.swing.JScrollPane(textArea);
+        Object[] options = {"Copy", "Close"};
+        int choice = JOptionPane.showOptionDialog(
+                (Component) this, scrollPane, "Decoded Result",
+                JOptionPane.DEFAULT_OPTION, JOptionPane.PLAIN_MESSAGE,
+                null, options, options[0]);
+        if (choice == 0) {
+            Toolkit.getDefaultToolkit().getSystemClipboard()
+                    .setContents(new StringSelection(result), null);
+        }
+    }
+
     private void addContextMenu(JTextPane textPane, boolean isRequestPane) {
         final JPopupMenu popup = new JPopupMenu();
 
@@ -938,6 +1464,55 @@ public final class CrimsonViewPanel extends AbstractPanel {
                 Constant.messages.getString("crimsonview.button.copymarkdown.tooltip"));
         markdownItem.addActionListener(e -> copyAsMarkdown(isRequestPane));
         popup.add(markdownItem);
+
+        JMenuItem combinedMarkdownItem =
+                new JMenuItem(
+                        Constant.messages.getString("crimsonview.button.copymarkdown.both"));
+        combinedMarkdownItem.setToolTipText(
+                Constant.messages.getString("crimsonview.button.copymarkdown.both.tooltip"));
+        combinedMarkdownItem.addActionListener(e -> copyAsCombinedMarkdown());
+        popup.add(combinedMarkdownItem);
+
+        // HTML export
+        JMenuItem htmlItem =
+                new JMenuItem(Constant.messages.getString("crimsonview.button.copyhtml"));
+        htmlItem.setToolTipText(
+                Constant.messages.getString("crimsonview.button.copyhtml.tooltip"));
+        htmlItem.addActionListener(e -> copyAsHtml(isRequestPane));
+        popup.add(htmlItem);
+
+        // Decode actions
+        popup.addSeparator();
+
+        JMenuItem decodeJwtItem =
+                new JMenuItem(Constant.messages.getString("crimsonview.button.decodejwt"));
+        decodeJwtItem.addActionListener(e -> {
+            String sel = textPane.getSelectedText();
+            if (sel != null && !sel.isEmpty()) {
+                showDecodedResult(SelectionDecoder.decodeJwt(sel));
+            }
+        });
+        popup.add(decodeJwtItem);
+
+        JMenuItem decodeBase64Item =
+                new JMenuItem(Constant.messages.getString("crimsonview.button.decodebase64"));
+        decodeBase64Item.addActionListener(e -> {
+            String sel = textPane.getSelectedText();
+            if (sel != null && !sel.isEmpty()) {
+                showDecodedResult(SelectionDecoder.decodeBase64(sel));
+            }
+        });
+        popup.add(decodeBase64Item);
+
+        JMenuItem decodeUrlItem =
+                new JMenuItem(Constant.messages.getString("crimsonview.button.decodeurl"));
+        decodeUrlItem.addActionListener(e -> {
+            String sel = textPane.getSelectedText();
+            if (sel != null && !sel.isEmpty()) {
+                showDecodedResult(SelectionDecoder.decodeUrl(sel));
+            }
+        });
+        popup.add(decodeUrlItem);
 
         JMenuItem curlItem = null;
         JMenuItem resendItem = null;
@@ -997,6 +1572,11 @@ public final class CrimsonViewPanel extends AbstractPanel {
         final JMenuItem finalCurlItem = curlItem;
         final JMenuItem finalResendItem = resendItem;
         final JMenuItem finalMarkdownItem = markdownItem;
+        final JMenuItem finalCombinedMarkdownItem = combinedMarkdownItem;
+        final JMenuItem finalHtmlItem = htmlItem;
+        final JMenuItem finalDecodeJwtItem = decodeJwtItem;
+        final JMenuItem finalDecodeBase64Item = decodeBase64Item;
+        final JMenuItem finalDecodeUrlItem = decodeUrlItem;
         final JMenuItem finalScreenshotSingleItem = screenshotSingleItem;
         final JMenuItem finalScreenshotBothItem = screenshotBothItem;
         final JMenuItem finalCopyCurrentViewItem = copyCurrentViewItem;
@@ -1016,8 +1596,15 @@ public final class CrimsonViewPanel extends AbstractPanel {
                     private void showPopup(MouseEvent e) {
                         if (e.isPopupTrigger()) {
                             boolean hasMessage = (currentMessage != null);
+                            boolean hasSelection = (textPane.getSelectedText() != null
+                                    && !textPane.getSelectedText().isEmpty());
                             copyItem.setEnabled(true);
                             finalMarkdownItem.setEnabled(hasMessage);
+                            finalCombinedMarkdownItem.setEnabled(hasMessage);
+                            finalHtmlItem.setEnabled(hasMessage);
+                            finalDecodeJwtItem.setEnabled(hasSelection);
+                            finalDecodeBase64Item.setEnabled(hasSelection);
+                            finalDecodeUrlItem.setEnabled(hasSelection);
                             if (finalCurlItem != null) {
                                 finalCurlItem.setEnabled(hasMessage);
                             }
@@ -1216,6 +1803,139 @@ public final class CrimsonViewPanel extends AbstractPanel {
             statusLabel.setText(
                     Constant.messages.getString("crimsonview.status.markdownfailed"));
         }
+    }
+
+    /**
+     * Builds a combined Markdown representation of both request and response.
+     *
+     * @param msg the HTTP message; {@code null} returns {@code null}
+     * @return the combined Markdown string, or {@code null} on error
+     */
+    private String buildCombinedMarkdown(HttpMessage msg) {
+        if (msg == null) {
+            return null;
+        }
+        try {
+            StringBuilder sb = new StringBuilder();
+            sb.append("# HTTP Message\n\n");
+            String req = buildRequestMarkdown(msg);
+            if (req != null) {
+                sb.append(req);
+            }
+            String resp = buildResponseMarkdown(msg);
+            if (resp != null) {
+                sb.append(resp);
+            }
+            return sb.toString();
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /**
+     * Copies both request and response as a single formatted Markdown document to the clipboard.
+     */
+    private void copyAsCombinedMarkdown() {
+        HttpMessage msg = currentMessage;
+        if (msg == null) {
+            return;
+        }
+        try {
+            String markdown = buildCombinedMarkdown(msg);
+            if (markdown != null && !markdown.isEmpty()) {
+                Toolkit.getDefaultToolkit()
+                        .getSystemClipboard()
+                        .setContents(new StringSelection(markdown), null);
+                statusLabel.setText(
+                        Constant.messages.getString("crimsonview.status.markdowncopied"));
+            }
+        } catch (Exception e) {
+            statusLabel.setText(
+                    Constant.messages.getString("crimsonview.status.markdownfailed"));
+        }
+    }
+
+    /**
+     * Builds an HTML representation of a pane's StyledDocument, preserving syntax colours
+     * and annotations as inline styles.
+     */
+    private String buildAnnotatedHtml(JTextPane pane, String sectionTitle) {
+        StyledDocument doc = pane.getStyledDocument();
+        int docLen = doc.getLength();
+        if (docLen == 0) return "";
+
+        String bgColorHtml = String.format("#%02x%02x%02x",
+                getBgColor().getRed(), getBgColor().getGreen(), getBgColor().getBlue());
+
+        StringBuilder sb = new StringBuilder();
+        sb.append("<h2>").append(escapeHtml(sectionTitle)).append("</h2>\n");
+        sb.append("<pre style=\"font-family: Monospaced, monospace; font-size: 12px; ")
+          .append("background: ").append(bgColorHtml).append("; color: #abb2bf; ")
+          .append("padding: 8px; border-radius: 4px; overflow-x: auto;\">\n");
+
+        int pos = 0;
+        while (pos < docLen) {
+            javax.swing.text.Element run = doc.getCharacterElement(pos);
+            int runEnd = Math.min(run.getEndOffset(), docLen);
+            AttributeSet attrs = run.getAttributes();
+            Color fg = StyleConstants.getForeground(attrs);
+            Color bg = StyleConstants.getBackground(attrs);
+            boolean underline = StyleConstants.isUnderline(attrs);
+            boolean bold = StyleConstants.isBold(attrs);
+
+            String text;
+            try { text = doc.getText(pos, runEnd - pos); } catch (Exception e) { break; }
+
+            StringBuilder style = new StringBuilder();
+            if (fg != null) {
+                style.append("color: rgb(").append(fg.getRed()).append(",")
+                      .append(fg.getGreen()).append(",").append(fg.getBlue()).append(");");
+            }
+            if (bg != null && !bg.equals(getBgColor()) && !bg.equals(Color.WHITE)) {
+                style.append(" background: rgb(").append(bg.getRed()).append(",")
+                      .append(bg.getGreen()).append(",").append(bg.getBlue()).append(");");
+            }
+            if (underline) style.append(" text-decoration: underline;");
+            if (bold) style.append(" font-weight: bold;");
+
+            sb.append("<span style=\"").append(style).append("\">");
+            sb.append(escapeHtml(text));
+            sb.append("</span>");
+
+            pos = runEnd;
+        }
+        sb.append("\n</pre>\n");
+        return sb.toString();
+    }
+
+    /**
+     * Copies the request or response as coloured HTML to the clipboard.
+     */
+    private void copyAsHtml(boolean isRequest) {
+        HttpMessage msg = currentMessage;
+        if (msg == null) return;
+        try {
+            JTextPane pane = isRequest ? requestPane : responsePane;
+            String title = isRequest
+                    ? Constant.messages.getString("crimsonview.panel.request.label")
+                    : Constant.messages.getString("crimsonview.panel.response.label");
+            String html = buildAnnotatedHtml(pane, title);
+            if (!html.isEmpty()) {
+                Toolkit.getDefaultToolkit().getSystemClipboard()
+                        .setContents(new StringSelection(html), null);
+                statusLabel.setText("Copied as HTML to clipboard");
+            }
+        } catch (Exception e) {
+            statusLabel.setText("Failed to copy as HTML");
+        }
+    }
+
+    /** Escapes special HTML characters in a string. */
+    private static String escapeHtml(String text) {
+        return text.replace("&", "&amp;")
+                   .replace("<", "&lt;")
+                   .replace(">", "&gt;")
+                   .replace("\"", "&quot;");
     }
 
     /**
@@ -1484,6 +2204,51 @@ public final class CrimsonViewPanel extends AbstractPanel {
             }
         }
         return result;
+    }
+
+    /**
+     * Builds a caption string for a screenshot showing method, URI, status, and timestamp.
+     *
+     * @param msg        the HTTP message
+     * @param isRequest  {@code true} for the request pane caption
+     * @return the caption string, capped at 200 characters
+     */
+    private static String buildCaption(HttpMessage msg, boolean isRequest) {
+        StringBuilder sb = new StringBuilder();
+        try {
+            if (isRequest) {
+                String method = msg.getRequestHeader().getMethod();
+                String uri = msg.getRequestHeader().getURI().toString();
+                sb.append(method != null ? method : "GET").append(" ");
+                sb.append(uri != null ? uri : "/");
+            } else {
+                int statusCode = msg.getResponseHeader().getStatusCode();
+                String reason = msg.getResponseHeader().getReasonPhrase();
+                sb.append(statusCode).append(" ");
+                sb.append(reason != null ? reason : "");
+            }
+        } catch (Exception e) {
+            // ignore
+        }
+        sb.append("  |  ").append(java.time.Instant.now().toString());
+        if (sb.length() > 200) {
+            sb.setLength(200);
+        }
+        return sb.toString();
+    }
+
+    /** Draws a caption line if captions are enabled (i.e. {@code captionHeight > 0}). */
+    private static void drawCaption(Graphics2D g2d, boolean lightMode, Font baseFont,
+                                    int captionHeight, String captionText, int x, int y) {
+        if (captionHeight <= 0) {
+            return;
+        }
+        Font captionFont = (baseFont != null)
+                ? baseFont.deriveFont(Font.PLAIN, 10.0f)
+                : new Font("Monospaced", Font.PLAIN, 10);
+        g2d.setColor(lightMode ? new Color(120, 120, 120) : new Color(140, 148, 160));
+        g2d.setFont(captionFont);
+        g2d.drawString(captionText, x, y);
     }
 
     /**
@@ -1969,6 +2734,8 @@ public final class CrimsonViewPanel extends AbstractPanel {
 
         int padding = 8;
         int headerHeight = 24;
+        int captionHeight = displayConfig.isScreenshotCaption() ? 18 : 0;
+        int sectionHeader = headerHeight + captionHeight;
         int dividerWidth = 4;
 
         int reqWidth, respWidth, reqHeight, respHeight, imageWidth, imageHeight;
@@ -2062,17 +2829,17 @@ public final class CrimsonViewPanel extends AbstractPanel {
             reqHeight =
                     Math.min(
                             offReq.getPreferredSize().height,
-                            MAX_SCREENSHOT_HEIGHT - headerHeight - padding * 2);
+                            MAX_SCREENSHOT_HEIGHT - sectionHeader - padding * 2);
             respHeight =
                     Math.min(
                             offResp.getPreferredSize().height,
-                            MAX_SCREENSHOT_HEIGHT - headerHeight - padding * 2);
+                            MAX_SCREENSHOT_HEIGHT - sectionHeader - padding * 2);
 
             LOGGER.debug("Final heights - reqHeight: {}, respHeight: {}", reqHeight, respHeight);
             imageWidth = maxWidth;
             imageHeight =
                     Math.min(
-                            padding + headerHeight + Math.max(reqHeight, respHeight) + padding,
+                            padding + sectionHeader + Math.max(reqHeight, respHeight) + padding,
                             MAX_SCREENSHOT_HEIGHT);
         } else {
             // Vertical layout - recalculate if needed for optimizeSpace
@@ -2091,19 +2858,19 @@ public final class CrimsonViewPanel extends AbstractPanel {
             reqHeight =
                     Math.min(
                             offReq.getPreferredSize().height,
-                            MAX_VERTICAL_PANE_HEIGHT - headerHeight - padding);
+                            MAX_VERTICAL_PANE_HEIGHT - sectionHeader - padding);
             respHeight =
                     Math.min(
                             offResp.getPreferredSize().height,
-                            MAX_VERTICAL_PANE_HEIGHT - headerHeight - padding);
+                            MAX_VERTICAL_PANE_HEIGHT - sectionHeader - padding);
             imageWidth = maxWidth;
             imageHeight =
                     Math.min(
                             padding
-                                    + headerHeight
+                                    + sectionHeader
                                     + reqHeight
                                     + padding
-                                    + headerHeight
+                                    + sectionHeader
                                     + respHeight
                                     + padding,
                             MAX_SCREENSHOT_HEIGHT);
@@ -2133,6 +2900,9 @@ public final class CrimsonViewPanel extends AbstractPanel {
                 g2d.setFont(labelFont);
                 g2d.drawString(reqLabel, padding + textInset, labelBaseline);
 
+                drawCaption(g2d, lightMode, baseFont, captionHeight,
+                        buildCaption(msg, true), padding + textInset, padding + headerHeight + 14);
+
                 offReq.setBounds(0, 0, truncateLines ? NO_WRAP_WIDTH : reqWidth, reqHeight);
 
                 // Ensure the view is properly laid out before painting
@@ -2142,7 +2912,7 @@ public final class CrimsonViewPanel extends AbstractPanel {
                     sizePane(offReq, reqWidth);
                     offReq.doLayout();
                 }
-                g2d.translate(padding, padding + headerHeight);
+                g2d.translate(padding, padding + sectionHeader);
                 if (truncateLines) {
                     Shape prevClip = g2d.getClip();
                     g2d.clipRect(0, 0, reqWidth, reqHeight);
@@ -2151,7 +2921,7 @@ public final class CrimsonViewPanel extends AbstractPanel {
                 } else {
                     offReq.paint(g2d);
                 }
-                g2d.translate(-padding, -(padding + headerHeight));
+                g2d.translate(-padding, -(padding + sectionHeader));
 
                 g2d.setColor(dividerColor);
                 g2d.fillRect(padding + reqWidth, padding, dividerWidth, imageHeight - padding * 2);
@@ -2161,6 +2931,9 @@ public final class CrimsonViewPanel extends AbstractPanel {
                 g2d.setFont(labelFont);
                 g2d.drawString(respLabel, respX + textInset, labelBaseline);
 
+                drawCaption(g2d, lightMode, baseFont, captionHeight,
+                        buildCaption(msg, false), respX + textInset, padding + headerHeight + 14);
+
                 offResp.setBounds(0, 0, truncateLines ? NO_WRAP_WIDTH : respWidth, respHeight);
                 // Ensure the view is properly laid out before painting
                 if (!truncateLines) {
@@ -2169,7 +2942,7 @@ public final class CrimsonViewPanel extends AbstractPanel {
                     sizePane(offResp, respWidth);
                     offResp.doLayout();
                 }
-                g2d.translate(respX, padding + headerHeight);
+                g2d.translate(respX, padding + sectionHeader);
                 if (truncateLines) {
                     Shape prevClip = g2d.getClip();
                     g2d.clipRect(0, 0, respWidth, respHeight);
@@ -2183,7 +2956,11 @@ public final class CrimsonViewPanel extends AbstractPanel {
                 g2d.setColor(labelColor);
                 g2d.setFont(labelFont);
                 g2d.drawString(reqLabel, padding + textInset, y + 16);
-                y += headerHeight;
+
+                drawCaption(g2d, lightMode, baseFont, captionHeight,
+                        buildCaption(msg, true), padding + textInset, y + headerHeight + 14);
+
+                y += sectionHeader;
 
                 offReq.setBounds(0, 0, truncateLines ? NO_WRAP_WIDTH : reqWidth, reqHeight);
                 // Ensure the view is properly laid out before painting
@@ -2208,7 +2985,11 @@ public final class CrimsonViewPanel extends AbstractPanel {
                 g2d.setColor(labelColor);
                 g2d.setFont(labelFont);
                 g2d.drawString(respLabel, padding + textInset, y + 16);
-                y += headerHeight;
+
+                drawCaption(g2d, lightMode, baseFont, captionHeight,
+                        buildCaption(msg, false), padding + textInset, y + headerHeight + 14);
+
+                y += sectionHeader;
 
                 offResp.setBounds(0, 0, truncateLines ? NO_WRAP_WIDTH : respWidth, respHeight);
                 // Ensure the view is properly laid out before painting
@@ -2290,6 +3071,8 @@ public final class CrimsonViewPanel extends AbstractPanel {
 
         int padding = 8;
         int headerHeight = 24;
+        int captionHeight = displayConfig.isScreenshotCaption() ? 18 : 0;
+        int totalHeader = headerHeight + captionHeight;
         int contentWidth = maxWidth - padding * 2;
 
         sizePane(offPane, truncateLines ? NO_WRAP_WIDTH : contentWidth);
@@ -2301,7 +3084,7 @@ public final class CrimsonViewPanel extends AbstractPanel {
         int paneHeight = Math.min(offPane.getPreferredSize().height, MAX_SINGLE_PANE_HEIGHT);
 
         int imageWidth = paneWidth + padding * 2;
-        int imageHeight = Math.min(padding + headerHeight + paneHeight + padding, MAX_SCREENSHOT_HEIGHT);
+        int imageHeight = Math.min(padding + totalHeader + paneHeight + padding, MAX_SCREENSHOT_HEIGHT);
 
         BufferedImage image =
                 new BufferedImage(imageWidth, imageHeight, BufferedImage.TYPE_INT_ARGB);
@@ -2322,6 +3105,9 @@ public final class CrimsonViewPanel extends AbstractPanel {
             g2d.setFont(labelFont);
             g2d.drawString(label, padding + 4, padding + 16);
 
+            drawCaption(g2d, lightMode, baseFont, captionHeight,
+                    buildCaption(msg, isRequest), padding + 4, padding + headerHeight + 14);
+
             offPane.setBounds(0, 0, truncateLines ? NO_WRAP_WIDTH : paneWidth, paneHeight);
             // Ensure the view is properly laid out before painting
             if (!truncateLines) {
@@ -2330,7 +3116,7 @@ public final class CrimsonViewPanel extends AbstractPanel {
                 sizePane(offPane, paneWidth);
                 offPane.doLayout();
             }
-            g2d.translate(padding, padding + headerHeight);
+            g2d.translate(padding, padding + totalHeader);
             if (truncateLines) {
                 Shape prevClip = g2d.getClip();
                 g2d.clipRect(0, 0, paneWidth, paneHeight);

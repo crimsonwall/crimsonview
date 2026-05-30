@@ -22,8 +22,6 @@ import com.crimsonwall.crimsonview.redact.RedactEntry;
 import java.awt.Color;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 import javax.swing.text.SimpleAttributeSet;
 import javax.swing.text.StyleConstants;
 import javax.swing.text.StyledDocument;
@@ -124,8 +122,9 @@ public class HttpMessageRenderer {
      * @param fg the foreground colour
      */
     protected void initAttr(SimpleAttributeSet attr, Color fg) {
+        int size = (redactConfig != null) ? redactConfig.getFontSize() : 12;
         StyleConstants.setFontFamily(attr, "Monospaced");
-        StyleConstants.setFontSize(attr, 12);
+        StyleConstants.setFontSize(attr, size);
         StyleConstants.setForeground(attr, fg);
     }
 
@@ -136,8 +135,9 @@ public class HttpMessageRenderer {
      * @param fg the foreground colour
      */
     protected void initAttrBold(SimpleAttributeSet attr, Color fg) {
+        int size = (redactConfig != null) ? redactConfig.getFontSize() : 12;
         StyleConstants.setFontFamily(attr, "Monospaced");
-        StyleConstants.setFontSize(attr, 12);
+        StyleConstants.setFontSize(attr, size);
         StyleConstants.setForeground(attr, fg);
         StyleConstants.setBold(attr, true);
     }
@@ -275,31 +275,36 @@ public class HttpMessageRenderer {
             return;
         }
         String fullLine = name + ": " + value;
-        if (shouldRedact(fullLine)) {
-            appendText(doc, redactConfig.getReplacementText(), attrRedacted);
+        RedactEntry matchedEntry = findMatchingEntry(fullLine);
+        if (matchedEntry != null) {
+            appendText(doc, redactConfig.getReplacementForEntry(matchedEntry), attrRedacted);
         } else {
             appendText(doc, value, valueAttr);
         }
     }
 
-    private boolean shouldRedact(String text) {
+    /**
+     * Returns the first active redaction entry that matches the given text, or {@code null}.
+     */
+    private RedactEntry findMatchingEntry(String text) {
         if (redactConfig == null || !redactConfig.isEnabled()) {
-            return false;
+            return null;
         }
         List<RedactEntry> activeEntries = redactConfig.getActiveEntries();
         for (RedactEntry entry : activeEntries) {
             if (entry.matchesWithTimeout(text)) {
-                return true;
+                return entry;
             }
         }
-        return false;
+        return null;
     }
 
     private static final int MAX_TOTAL_MATCHES = 1000;
 
     /**
      * Appends text to the document, replacing spans that match active redaction rules with the
-     * replacement text in the redacted colour. Non-matching portions use {@code defaultAttr}.
+     * per-entry or global replacement text in the redacted colour. Non-matching portions use
+     * {@code defaultAttr}.
      *
      * @param doc the target document
      * @param text the text to append
@@ -322,56 +327,21 @@ public class HttpMessageRenderer {
             input = input.substring(0, MAX_REDACT_INPUT);
         }
 
-        List<int[]> matches = new ArrayList<>(MAX_TOTAL_MATCHES);
-        for (RedactEntry entry : activeEntries) {
-            Pattern p = entry.getCompiledPattern();
-            if (p == null) {
-                continue;
-            }
-            try {
-                Matcher m = p.matcher(input);
-                while (m.find()) {
-                    if (matches.size() >= MAX_TOTAL_MATCHES) {
-                        break;
-                    }
-                    matches.add(new int[] {m.start(), m.end()});
-                }
-            } catch (Exception ignored) {
-            }
-            if (matches.size() >= MAX_TOTAL_MATCHES) {
-                break;
-            }
-        }
+        List<RedactionRange> merged =
+                RedactionRange.collectAndMerge(input, activeEntries, redactConfig, MAX_TOTAL_MATCHES);
 
-        if (matches.isEmpty()) {
+        if (merged.isEmpty()) {
             appendText(doc, text, defaultAttr);
             return;
         }
 
-        matches.sort(
-                (a, b) -> (a[0] != b[0]) ? Integer.compare(a[0], b[0]) : Integer.compare(b[1], a[1]));
-
-        List<int[]> merged = new ArrayList<>(matches.size());
-        for (int[] match : matches) {
-            if (merged.isEmpty()) {
-                merged.add(match);
-                continue;
-            }
-            int[] last = merged.get(merged.size() - 1);
-            if (match[0] <= last[1]) {
-                last[1] = Math.max(last[1], match[1]);
-            } else {
-                merged.add(match);
-            }
-        }
-
         int pos = 0;
-        for (int[] range : merged) {
-            if (range[0] > pos) {
-                appendText(doc, text.substring(pos, range[0]), defaultAttr);
+        for (RedactionRange range : merged) {
+            if (range.start() > pos) {
+                appendText(doc, text.substring(pos, range.start()), defaultAttr);
             }
-            appendText(doc, redactConfig.getReplacementText(), attrRedacted);
-            pos = range[1];
+            appendText(doc, range.replacement(), attrRedacted);
+            pos = range.end();
         }
         if (pos < text.length()) {
             appendText(doc, text.substring(pos), defaultAttr);

@@ -17,12 +17,15 @@
  */
 package com.crimsonwall.crimsonview.ui;
 
+import com.crimsonwall.crimsonview.db.AnnotationTable;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import javax.swing.text.SimpleAttributeSet;
 import javax.swing.text.StyledDocument;
 
@@ -87,6 +90,38 @@ public final class ManualRedactStore {
     public void clearAll() {
         store.clear();
         insertionOrder.clear();
+    }
+
+    /**
+     * Returns all unique history IDs currently held in the store.
+     *
+     * @return set of history IDs
+     */
+    public Set<Integer> getHistoryIds() {
+        Set<Integer> ids = new HashSet<>();
+        for (PaneKey key : store.keySet()) {
+            ids.add(key.historyId);
+        }
+        return ids;
+    }
+
+    /**
+     * Flushes all in-memory manual redactions to the session database (insert-only).
+     * The caller is responsible for deleting existing rows before calling this method.
+     *
+     * @param table the annotation database table
+     */
+    public void flushToDb(AnnotationTable table) {
+        if (table == null) {
+            return;
+        }
+        for (Map.Entry<PaneKey, List<int[]>> entry : store.entrySet()) {
+            PaneKey key = entry.getKey();
+            for (int[] r : entry.getValue()) {
+                table.insert(key.historyId, key.isRequest,
+                        "MANUAL_REDACT", r[0], r[1], 0, null);
+            }
+        }
     }
 
     /**

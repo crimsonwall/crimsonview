@@ -58,23 +58,15 @@ public class RedactStorage {
      *     exist or cannot be read
      */
     public List<RedactEntry> load() {
-        List<RedactEntry> entries = new ArrayList<>();
         if (!configFile.exists()) {
-            return entries;
+            return new ArrayList<>();
         }
         try {
-            ZapXmlConfiguration config = new ZapXmlConfiguration(configFile);
-            List<HierarchicalConfiguration> rules = config.configurationsAt("rule");
-            for (HierarchicalConfiguration rule : rules) {
-                String name = rule.getString("[@name]", "");
-                String pattern = rule.getString("[@pattern]", "");
-                boolean enabled = rule.getBoolean("[@enabled]", true);
-                entries.add(new RedactEntry(name, pattern, enabled));
-            }
+            return readEntriesFromConfig(new ZapXmlConfiguration(configFile));
         } catch (ConfigurationException e) {
             LOGGER.warn("Failed to load redact rules from {}", configFile.getAbsolutePath(), e);
+            return new ArrayList<>();
         }
-        return entries;
     }
 
     /**
@@ -87,17 +79,70 @@ public class RedactStorage {
             configFile.getParentFile().mkdirs();
             ZapXmlConfiguration config = new ZapXmlConfiguration();
             config.setRootElementName("redact-rules");
-            for (int i = 0; i < entries.size(); i++) {
-                RedactEntry entry = entries.get(i);
-                String key = "rule(" + i + ")";
-                config.setProperty(key + "[@name]", entry.getName());
-                config.setProperty(key + "[@pattern]", entry.getPattern());
-                config.setProperty(key + "[@enabled]", Boolean.valueOf(entry.isEnabled()));
-            }
+            writeEntriesToConfig(entries, config);
             config.save(configFile);
         } catch (ConfigurationException e) {
             LOGGER.error("Failed to save redact rules to {}", configFile.getAbsolutePath(), e);
         }
+    }
+
+    /**
+     * Saves the given list of redaction rules to an arbitrary file, using the same XML format as
+     * {@link #save(List)}.
+     *
+     * @param entries the rules to persist
+     * @param file    the target file
+     * @throws ConfigurationException if the file cannot be written
+     */
+    public static void saveToFile(List<RedactEntry> entries, File file) throws ConfigurationException {
+        ZapXmlConfiguration config = new ZapXmlConfiguration();
+        config.setRootElementName("redact-rules");
+        writeEntriesToConfig(entries, config);
+        config.save(file);
+    }
+
+    /**
+     * Loads redaction rules from an arbitrary file, using the same XML format as {@link #load()}.
+     *
+     * @param file the source file
+     * @return list of loaded {@link RedactEntry} objects
+     * @throws ConfigurationException if the file cannot be read or parsed
+     */
+    public static List<RedactEntry> loadFromFile(File file) throws ConfigurationException {
+        return readEntriesFromConfig(new ZapXmlConfiguration(file));
+    }
+
+    /**
+     * Writes the given entries as {@code <rule>} elements into the supplied configuration.
+     */
+    private static void writeEntriesToConfig(List<RedactEntry> entries, ZapXmlConfiguration config) {
+        for (int i = 0; i < entries.size(); i++) {
+            RedactEntry entry = entries.get(i);
+            String key = "rule(" + i + ")";
+            config.setProperty(key + "[@name]", entry.getName());
+            config.setProperty(key + "[@pattern]", entry.getPattern());
+            config.setProperty(key + "[@enabled]", Boolean.valueOf(entry.isEnabled()));
+            String replacement = entry.getReplacement();
+            if (replacement != null && !replacement.isEmpty()) {
+                config.setProperty(key + "[@replacement]", replacement);
+            }
+        }
+    }
+
+    /**
+     * Reads all {@code <rule>} elements from the supplied configuration.
+     */
+    private static List<RedactEntry> readEntriesFromConfig(ZapXmlConfiguration config) {
+        List<HierarchicalConfiguration> rules = config.configurationsAt("rule");
+        List<RedactEntry> entries = new ArrayList<>();
+        for (HierarchicalConfiguration rule : rules) {
+            String name = rule.getString("[@name]", "");
+            String pattern = rule.getString("[@pattern]", "");
+            boolean enabled = rule.getBoolean("[@enabled]", true);
+            String replacement = rule.getString("[@replacement]", null);
+            entries.add(new RedactEntry(name, pattern, enabled, replacement));
+        }
+        return entries;
     }
 
     /**
@@ -181,6 +226,51 @@ public class RedactStorage {
                 new RedactEntry(
                         "Generic Secret Assignment",
                         "(?i)(?:password|secret|apikey|api_key|token|refresh_token|access_token|auth)\\s*[=:]\\s*['\"]?[A-Za-z0-9_\\-]{16,}['\"]?",
+                        true));
+        defaults.add(
+                new RedactEntry(
+                        "Access Token in URL",
+                        "(?i)(?:access_token|api_key)\\s*[=:]\\s*['\"]?[A-Za-z0-9_\\-]{8,}['\"]?",
+                        true));
+        defaults.add(
+                new RedactEntry(
+                        "Azure SAS Token",
+                        "(?i)(?:sv|st|se|sr|sp|sig)=[A-Za-z0-9%\\-=_&.]+",
+                        true));
+        defaults.add(
+                new RedactEntry(
+                        "Google OAuth Refresh Token",
+                        "1//[0-9A-Za-z\\-]{30,}",
+                        true));
+        defaults.add(
+                new RedactEntry(
+                        "X-CSRF-Token Header",
+                        "(?i)(X-CSRF-Token\\s*:\\s*)\\S+",
+                        true));
+        defaults.add(
+                new RedactEntry(
+                        "X-XSRF-Token Header",
+                        "(?i)(X-XSRF-Token\\s*:\\s*)\\S+",
+                        true));
+        defaults.add(
+                new RedactEntry(
+                        "Session ID Header Variant",
+                        "(?i)(Session-?ID\\s*:\\s*)\\S+",
+                        true));
+        defaults.add(
+                new RedactEntry(
+                        "Credit Card Number",
+                        "\\b[0-9]{4}[\\s\\-]?[0-9]{4}[\\s\\-]?[0-9]{4}[\\s\\-]?[0-9]{4}\\b",
+                        false));
+        defaults.add(
+                new RedactEntry(
+                        "IBAN",
+                        "\\b[A-Z]{2}[0-9]{2}[A-Z0-9]{4}[0-9]{7}(?:[A-Z0-9]?){0,16}\\b",
+                        false));
+        defaults.add(
+                new RedactEntry(
+                        "Google API OAuth Token",
+                        "ya29\\.[0-9A-Za-z\\-_]+",
                         true));
         return defaults;
     }

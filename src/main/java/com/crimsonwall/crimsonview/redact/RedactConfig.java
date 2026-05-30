@@ -52,6 +52,10 @@ public class RedactConfig {
     private static final String KEY_PENCIL_SCREENSHOT_COLOR = "autoRedact.pencilScreenshotColor";
     private static final String KEY_HIGHLIGHT_SCREENSHOT_COLOR = "autoRedact.highlightScreenshotColor";
     private static final String KEY_ANNOTATION_COLOR = "autoRedact.annotationColor";
+    private static final String KEY_SCREENSHOT_CAPTION = "autoRedact.screenshotCaption";
+    private static final String KEY_PERSISTENT_ANNOTATIONS = "autoRedact.persistentAnnotations";
+    private static final String KEY_FONT_SIZE = "autoRedact.fontSize";
+    private static final String KEY_WORD_WRAP = "autoRedact.wordWrap";
 
     private static final String DEFAULT_REPLACEMENT = "[redacted]";
     private static final int DEFAULT_PENCIL_COLOR = 0x00FF00; // lime green
@@ -60,6 +64,9 @@ public class RedactConfig {
     public static final int DEFAULT_SCREENSHOT_MAX_WIDTH = 1000;
     public static final int MIN_SCREENSHOT_MAX_WIDTH = 200;
     public static final int MAX_SCREENSHOT_MAX_WIDTH = 4096;
+    public static final int DEFAULT_FONT_SIZE = 12;
+    public static final int MIN_FONT_SIZE = 8;
+    public static final int MAX_FONT_SIZE = 32;
 
     private final File configFile =
             new File(new File(Constant.getZapHome(), CONFIG_DIR), CONFIG_FILE);
@@ -77,6 +84,10 @@ public class RedactConfig {
     private volatile int pencilScreenshotColor;
     private volatile int highlightScreenshotColor;
     private volatile int annotationColor;
+    private volatile boolean screenshotCaption;
+    private volatile boolean persistentAnnotations;
+    private volatile int fontSize;
+    private volatile boolean wordWrap;
     private volatile List<RedactEntry> entries;
     private volatile List<RedactEntry> cachedActiveEntries;
 
@@ -95,6 +106,10 @@ public class RedactConfig {
         this.pencilScreenshotColor = DEFAULT_PENCIL_COLOR;
         this.highlightScreenshotColor = DEFAULT_HIGHLIGHT_COLOR;
         this.annotationColor = DEFAULT_ANNOTATION_COLOR;
+        this.screenshotCaption = false;
+        this.persistentAnnotations = false;
+        this.fontSize = DEFAULT_FONT_SIZE;
+        this.wordWrap = true;
         this.entries = new ArrayList<>();
     }
 
@@ -125,6 +140,11 @@ public class RedactConfig {
             this.pencilScreenshotColor = config.getInt(KEY_PENCIL_SCREENSHOT_COLOR, DEFAULT_PENCIL_COLOR);
             this.highlightScreenshotColor = config.getInt(KEY_HIGHLIGHT_SCREENSHOT_COLOR, DEFAULT_HIGHLIGHT_COLOR);
             this.annotationColor = config.getInt(KEY_ANNOTATION_COLOR, DEFAULT_ANNOTATION_COLOR);
+            this.screenshotCaption = config.getBoolean(KEY_SCREENSHOT_CAPTION, false);
+            this.persistentAnnotations = config.getBoolean(KEY_PERSISTENT_ANNOTATIONS, false);
+            this.fontSize = Math.max(MIN_FONT_SIZE,
+                    Math.min(config.getInt(KEY_FONT_SIZE, DEFAULT_FONT_SIZE), MAX_FONT_SIZE));
+            this.wordWrap = config.getBoolean(KEY_WORD_WRAP, true);
         } catch (ConfigurationException e) {
             LOGGER.warn("Failed to load redact config from {}", configFile.getAbsolutePath(), e);
         }
@@ -158,6 +178,10 @@ public class RedactConfig {
             config.setProperty(KEY_PENCIL_SCREENSHOT_COLOR, Integer.valueOf(pencilScreenshotColor));
             config.setProperty(KEY_HIGHLIGHT_SCREENSHOT_COLOR, Integer.valueOf(highlightScreenshotColor));
             config.setProperty(KEY_ANNOTATION_COLOR, Integer.valueOf(annotationColor));
+            config.setProperty(KEY_SCREENSHOT_CAPTION, Boolean.valueOf(screenshotCaption));
+            config.setProperty(KEY_PERSISTENT_ANNOTATIONS, Boolean.valueOf(persistentAnnotations));
+            config.setProperty(KEY_FONT_SIZE, Integer.valueOf(fontSize));
+            config.setProperty(KEY_WORD_WRAP, Boolean.valueOf(wordWrap));
             config.save(configFile);
         } catch (ConfigurationException e) {
             LOGGER.error("Failed to save redact config to {}", configFile.getAbsolutePath(), e);
@@ -278,6 +302,58 @@ public class RedactConfig {
     /** @param rgb the annotation toolbar colour */
     public void setAnnotationColor(int rgb) {
         this.annotationColor = rgb;
+    }
+
+    /** @return {@code true} if screenshot images include a caption bar with method/URI/status/time */
+    public boolean isScreenshotCaption() {
+        return screenshotCaption;
+    }
+
+    /** @param screenshotCaption whether to include a caption bar on screenshots */
+    public void setScreenshotCaption(boolean screenshotCaption) {
+        this.screenshotCaption = screenshotCaption;
+    }
+
+    /** @return {@code true} if annotations and manual redactions are persisted in the session database */
+    public boolean isPersistentAnnotations() {
+        return persistentAnnotations;
+    }
+
+    /** @param persistentAnnotations whether to persist annotations in the session database */
+    public void setPersistentAnnotations(boolean persistentAnnotations) {
+        this.persistentAnnotations = persistentAnnotations;
+    }
+
+    /** @return the font size used for display and screenshots */
+    public int getFontSize() {
+        return fontSize;
+    }
+
+    /** @param size the font size (clamped to 8–32) */
+    public void setFontSize(int size) {
+        this.fontSize = Math.max(MIN_FONT_SIZE, Math.min(size, MAX_FONT_SIZE));
+    }
+
+    /** @return {@code true} if word wrap is enabled in the live viewer */
+    public boolean isWordWrap() {
+        return wordWrap;
+    }
+
+    /** @param wordWrap whether to wrap long lines in the live viewer */
+    public void setWordWrap(boolean wordWrap) {
+        this.wordWrap = wordWrap;
+    }
+
+    /**
+     * Returns the replacement text for a specific entry. If the entry has its own replacement set
+     * (non-null and non-empty), that value is returned; otherwise the global replacement text.
+     *
+     * @param entry the redaction entry to query
+     * @return the effective replacement text for this entry
+     */
+    public String getReplacementForEntry(RedactEntry entry) {
+        String perRule = entry.getReplacement();
+        return (perRule != null && !perRule.isEmpty()) ? perRule : replacementText;
     }
 
     /**

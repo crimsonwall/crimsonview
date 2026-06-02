@@ -119,10 +119,11 @@ public final class ExtensionCrimsonView extends ExtensionAdaptor {
         extensionHook.addSessionListener(new SessionChangedListener() {
             @Override
             public void sessionChanged(Session session) {
-                // New session loaded — clear in-memory stores; they will lazy-load from DB
+                // New session loaded — clear in-memory stores and display panes
                 CrimsonViewPanel panel = httpPanel;
                 if (panel != null) {
                     panel.clearInMemoryStores();
+                    SwingUtilities.invokeLater(panel::clearDisplay);
                 }
             }
 

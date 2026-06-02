@@ -21,6 +21,7 @@ import com.crimsonwall.crimsonview.ExtensionCrimsonView;
 import com.crimsonwall.crimsonview.redact.RedactConfig;
 import com.crimsonwall.crimsonview.redact.RedactEntry;
 import com.crimsonwall.crimsonview.redact.RedactStorage;
+import java.awt.BorderLayout;
 import java.awt.Color;
 import java.awt.Component;
 import java.awt.Graphics2D;
@@ -107,7 +108,9 @@ public final class OptionsRedactPanel extends AbstractParamPanel {
     }
 
     private void initComponents() {
-        setLayout(new GridBagLayout());
+        setLayout(new BorderLayout());
+
+        JPanel contentPanel = new JPanel(new GridBagLayout());
 
         GridBagConstraints gbc = new GridBagConstraints();
         gbc.gridx = 0;
@@ -351,13 +354,19 @@ public final class OptionsRedactPanel extends AbstractParamPanel {
         gc.gridwidth = 2;
         gc.gridx = 0;
 
-        add(generalPanel, gbc);
+        contentPanel.add(generalPanel, gbc);
 
         gbc.gridy = 1;
         gbc.weighty = 1.0;
         gbc.fill = GridBagConstraints.BOTH;
         gbc.insets = new Insets(8, 0, 0, 0);
-        add(createTablePanel(), gbc);
+        contentPanel.add(createTablePanel(), gbc);
+
+        JScrollPane scrollPane = new JScrollPane(contentPanel);
+        scrollPane.setBorder(BorderFactory.createEmptyBorder());
+        scrollPane.setVerticalScrollBarPolicy(JScrollPane.VERTICAL_SCROLLBAR_AS_NEEDED);
+        scrollPane.setHorizontalScrollBarPolicy(JScrollPane.HORIZONTAL_SCROLLBAR_NEVER);
+        add(scrollPane, BorderLayout.CENTER);
     }
 
     private JPanel createTablePanel() {

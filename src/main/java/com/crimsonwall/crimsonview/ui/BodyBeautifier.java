@@ -22,6 +22,8 @@ import com.crimsonwall.crimsonview.redact.RedactEntry;
 import java.io.StringReader;
 import java.io.StringWriter;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import java.util.ArrayList;
@@ -142,7 +144,7 @@ public final class BodyBeautifier {
             return;
         }
         if (bodyBytes.length > MAX_BODY_BYTES) {
-            renderTruncated(doc, bodyBytes.length, renderer);
+            renderTruncated(doc, bodyBytes, renderer);
             return;
         }
 
@@ -295,14 +297,37 @@ public final class BodyBeautifier {
     }
 
     private static void renderTruncated(
-            StyledDocument doc, int bodySize, HttpMessageRenderer renderer) {
+            StyledDocument doc, byte[] bodyBytes, HttpMessageRenderer renderer) {
         SimpleAttributeSet attrPunct = renderer.getAttrPunct();
         SimpleAttributeSet attrOffset = renderer.getAttrOffset();
         appendText(doc, "[Body too large to display: ", attrPunct);
-        appendText(doc, String.format("%,d bytes", bodySize), attrOffset);
+        appendText(doc, String.format("%,d bytes", bodyBytes.length), attrOffset);
         appendText(doc, " (max ", attrPunct);
         appendText(doc, String.format("%,d", MAX_BODY_BYTES), attrOffset);
+        appendText(doc, ", body sha256 hash: ", attrPunct);
+        appendText(doc, sha256Hex(bodyBytes), attrOffset);
         appendText(doc, ")]", attrPunct);
+    }
+
+    /**
+     * Computes the SHA-256 hash of the given bytes as a lowercase hex string.
+     *
+     * @param bytes the bytes to hash
+     * @return the 64-character hex hash, or {@code "<unavailable>"} if SHA-256 is not supported
+     */
+    private static String sha256Hex(byte[] bytes) {
+        try {
+            byte[] hash = MessageDigest.getInstance("SHA-256").digest(bytes);
+            StringBuilder sb = new StringBuilder(hash.length * 2);
+            for (byte b : hash) {
+                sb.append(Character.forDigit((b >> 4) & 0xF, 16));
+                sb.append(Character.forDigit(b & 0xF, 16));
+            }
+            return sb.toString();
+        } catch (NoSuchAlgorithmException e) {
+            LOGGER.warn("SHA-256 not available for oversized body hash", e);
+            return "<unavailable>";
+        }
     }
 
     /**

@@ -2,7 +2,7 @@
 
 **Document-ready screenshots for penetration testers, without the pain.**
 
-![CrimsonView](https://img.shields.io/badge/version-1.0.5--beta-red)
+![CrimsonView](https://img.shields.io/badge/version-1.0.6--beta-red)
 ![ZAP](https://img.shields.io/badge/ZAP-2.17.0%2B-blue)
 ![License](https://img.shields.io/badge/license-Apache%202.0-green)
 
@@ -125,7 +125,7 @@ Requests can be opened in ZAP's Request Editor via context menu for modification
 ### Manual Installation
 
 1. Download the latest `.zap` file from [Releases](https://github.com/crimsonwall/crimsonview/releases)
-2. In ZAP, navigate to **Manage Add-ons** → **Install**
+2. In ZAP, load it via **File > Load Add-on File...** (or **Tools > Manage Add-ons**, then **Load Add-on from File**)
 3. Select the downloaded file
 
 ---

@@ -43,6 +43,15 @@ dependencies {
     compileOnly("org.zaproxy:zap:2.17.0")
     compileOnly("biz.aQute.bnd:biz.aQute.bnd.annotation:7.2.3")
     compileOnly("com.google.code.findbugs:findbugs-annotations:3.0.1")
+
+    testImplementation("org.zaproxy:zap:2.17.0")
+    testImplementation("org.junit.jupiter:junit-jupiter:5.10.2")
+    testImplementation("org.mockito:mockito-core:5.14.2")
+    testRuntimeOnly("org.junit.platform:junit-platform-launcher:1.10.2")
+}
+
+tasks.test {
+    useJUnitPlatform()
 }
 
 spotless {

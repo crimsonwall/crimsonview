@@ -97,7 +97,8 @@ public class RedactConfig {
     public RedactConfig() {
         this.enabled = false;
         this.replacementText = DEFAULT_REPLACEMENT;
-        this.redactScreenshots = false;
+        // Screenshots go into reports, so redact them unless the user turns this off.
+        this.redactScreenshots = true;
         this.lightModeScreenshots = true;
         this.lightModeEnabled = false;
         this.optimizeScreenshotSpace = false;
@@ -117,7 +118,7 @@ public class RedactConfig {
      * Loads configuration and rules from disk. If no rules file exists, default rules are created
      * and saved.
      */
-    public void load() {
+    public synchronized void load() {
         loadEntries();
         if (!configFile.exists()) {
             return;
@@ -126,7 +127,7 @@ public class RedactConfig {
             ZapXmlConfiguration config = new ZapXmlConfiguration(configFile);
             this.enabled = config.getBoolean(KEY_ENABLED, false);
             this.replacementText = config.getString(KEY_REPLACEMENT, DEFAULT_REPLACEMENT);
-            this.redactScreenshots = config.getBoolean(KEY_SCREENSHOT, false);
+            this.redactScreenshots = config.getBoolean(KEY_SCREENSHOT, true);
             this.lightModeScreenshots = config.getBoolean(KEY_LIGHT_MODE, true);
             this.lightModeEnabled = config.getBoolean(KEY_LIGHT_MODE_ENABLED, false);
             this.optimizeScreenshotSpace = config.getBoolean(KEY_OPTIMIZE_SPACE, false);
@@ -137,9 +138,12 @@ public class RedactConfig {
                                     config.getInt(KEY_SCREENSHOT_MAX_WIDTH, DEFAULT_SCREENSHOT_MAX_WIDTH),
                                     MAX_SCREENSHOT_MAX_WIDTH));
             this.screenshotTruncateLines = config.getBoolean(KEY_SCREENSHOT_TRUNCATE, false);
-            this.pencilScreenshotColor = config.getInt(KEY_PENCIL_SCREENSHOT_COLOR, DEFAULT_PENCIL_COLOR);
-            this.highlightScreenshotColor = config.getInt(KEY_HIGHLIGHT_SCREENSHOT_COLOR, DEFAULT_HIGHLIGHT_COLOR);
-            this.annotationColor = config.getInt(KEY_ANNOTATION_COLOR, DEFAULT_ANNOTATION_COLOR);
+            this.pencilScreenshotColor =
+                    config.getInt(KEY_PENCIL_SCREENSHOT_COLOR, DEFAULT_PENCIL_COLOR) & 0xFFFFFF;
+            this.highlightScreenshotColor =
+                    config.getInt(KEY_HIGHLIGHT_SCREENSHOT_COLOR, DEFAULT_HIGHLIGHT_COLOR) & 0xFFFFFF;
+            this.annotationColor =
+                    config.getInt(KEY_ANNOTATION_COLOR, DEFAULT_ANNOTATION_COLOR) & 0xFFFFFF;
             this.screenshotCaption = config.getBoolean(KEY_SCREENSHOT_CAPTION, false);
             this.persistentAnnotations = config.getBoolean(KEY_PERSISTENT_ANNOTATIONS, false);
             this.fontSize = Math.max(MIN_FONT_SIZE,
@@ -151,18 +155,27 @@ public class RedactConfig {
     }
 
     private void loadEntries() {
+        boolean existed = storage.exists();
         this.entries = storage.load();
         if (this.entries.isEmpty()) {
             this.entries = RedactStorage.createDefaults();
+            // Do not write over a file that exists. The user can repair it.
+            if (!existed) {
+                storage.save(this.entries);
+            }
+        } else if (RedactStorage.upgradeDefaults(this.entries)) {
             storage.save(this.entries);
         }
         this.cachedActiveEntries = null;
     }
 
     /** Saves general configuration options (enabled flag, replacement text, screenshot flags). */
-    public void save() {
+    public synchronized void save() {
         try {
-            configFile.getParentFile().mkdirs();
+            File dir = configFile.getParentFile();
+            if (dir != null) {
+                dir.mkdirs();
+            }
             ZapXmlConfiguration config =
                     configFile.exists()
                             ? new ZapXmlConfiguration(configFile)
@@ -175,22 +188,68 @@ public class RedactConfig {
             config.setProperty(KEY_OPTIMIZE_SPACE, Boolean.valueOf(optimizeScreenshotSpace));
             config.setProperty(KEY_SCREENSHOT_MAX_WIDTH, Integer.valueOf(screenshotMaxWidth));
             config.setProperty(KEY_SCREENSHOT_TRUNCATE, Boolean.valueOf(screenshotTruncateLines));
-            config.setProperty(KEY_PENCIL_SCREENSHOT_COLOR, Integer.valueOf(pencilScreenshotColor));
-            config.setProperty(KEY_HIGHLIGHT_SCREENSHOT_COLOR, Integer.valueOf(highlightScreenshotColor));
-            config.setProperty(KEY_ANNOTATION_COLOR, Integer.valueOf(annotationColor));
+            config.setProperty(KEY_PENCIL_SCREENSHOT_COLOR, Integer.valueOf(pencilScreenshotColor & 0xFFFFFF));
+            config.setProperty(KEY_HIGHLIGHT_SCREENSHOT_COLOR, Integer.valueOf(highlightScreenshotColor & 0xFFFFFF));
+            config.setProperty(KEY_ANNOTATION_COLOR, Integer.valueOf(annotationColor & 0xFFFFFF));
             config.setProperty(KEY_SCREENSHOT_CAPTION, Boolean.valueOf(screenshotCaption));
             config.setProperty(KEY_PERSISTENT_ANNOTATIONS, Boolean.valueOf(persistentAnnotations));
             config.setProperty(KEY_FONT_SIZE, Integer.valueOf(fontSize));
             config.setProperty(KEY_WORD_WRAP, Boolean.valueOf(wordWrap));
-            config.save(configFile);
-        } catch (ConfigurationException e) {
+            writeConfigAtomically(config, configFile);
+        } catch (ConfigurationException | java.io.IOException e) {
             LOGGER.error("Failed to save redact config to {}", configFile.getAbsolutePath(), e);
         }
     }
 
+    private static void writeConfigAtomically(ZapXmlConfiguration config, File file)
+            throws ConfigurationException, java.io.IOException {
+        File dir = file.getParentFile();
+        File tmp = File.createTempFile(file.getName(), ".tmp", dir);
+        try {
+            config.save(tmp);
+            try {
+                java.nio.file.Files.move(
+                        tmp.toPath(),
+                        file.toPath(),
+                        java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                        java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+            } catch (java.nio.file.AtomicMoveNotSupportedException e) {
+                java.nio.file.Files.move(
+                        tmp.toPath(), file.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            }
+        } finally {
+            if (tmp.exists()) {
+                tmp.delete();
+            }
+        }
+    }
+
     /** Saves the current rule list to disk via {@link RedactStorage}. */
-    public void saveEntries() {
+    public synchronized void saveEntries() {
         storage.save(entries);
+    }
+
+    /** Returns a deep copy of this configuration, useful for independent renderers. */
+    public synchronized RedactConfig copy() {
+        RedactConfig copy = new RedactConfig();
+        copy.enabled = enabled;
+        copy.replacementText = replacementText;
+        copy.redactScreenshots = redactScreenshots;
+        copy.lightModeScreenshots = lightModeScreenshots;
+        copy.lightModeEnabled = lightModeEnabled;
+        copy.optimizeScreenshotSpace = optimizeScreenshotSpace;
+        copy.screenshotMaxWidth = screenshotMaxWidth;
+        copy.screenshotTruncateLines = screenshotTruncateLines;
+        copy.pencilScreenshotColor = pencilScreenshotColor;
+        copy.highlightScreenshotColor = highlightScreenshotColor;
+        copy.annotationColor = annotationColor;
+        copy.screenshotCaption = screenshotCaption;
+        copy.persistentAnnotations = persistentAnnotations;
+        copy.fontSize = fontSize;
+        copy.wordWrap = wordWrap;
+        copy.entries = new ArrayList<>(entries);
+        copy.cachedActiveEntries = null;
+        return copy;
     }
 
     /** @return {@code true} if automatic redaction is enabled */
@@ -281,7 +340,7 @@ public class RedactConfig {
 
     /** @param rgb the colour for pencil annotations in screenshots */
     public void setPencilScreenshotColor(int rgb) {
-        this.pencilScreenshotColor = rgb;
+        this.pencilScreenshotColor = rgb & 0xFFFFFF;
     }
 
     /** @return the colour used for highlight annotations in screenshots as RGB int */
@@ -291,7 +350,7 @@ public class RedactConfig {
 
     /** @param rgb the colour for highlight annotations in screenshots */
     public void setHighlightScreenshotColor(int rgb) {
-        this.highlightScreenshotColor = rgb;
+        this.highlightScreenshotColor = rgb & 0xFFFFFF;
     }
 
     /** @return the annotation toolbar colour as RGB int */
@@ -301,7 +360,7 @@ public class RedactConfig {
 
     /** @param rgb the annotation toolbar colour */
     public void setAnnotationColor(int rgb) {
-        this.annotationColor = rgb;
+        this.annotationColor = rgb & 0xFFFFFF;
     }
 
     /** @return {@code true} if screenshot images include a caption bar with method/URI/status/time */

@@ -17,52 +17,37 @@
  */
 package com.crimsonwall.crimsonview.redact;
 
-import java.util.concurrent.Callable;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.Future;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
 import java.util.regex.Pattern;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 /**
- * A single redaction rule consisting of a display name, a regex pattern, and an enabled flag.
+ * A single redaction rule consisting of a display name, a regex pattern, an enabled flag, and an
+ * optional per-rule replacement label.
  *
  * <p>The compiled {@link Pattern} is cached lazily and invalidated whenever the pattern string
- * changes. Returns {@code null} from {@link #getCompiledPattern()} if the pattern is empty or
- * invalid.
+ * changes. Returns {@code null} from {@link #getCompiledPattern()} if the pattern is empty, too
+ * long, or invalid.
  */
 public class RedactEntry {
 
     private static final Logger LOGGER = LogManager.getLogger(RedactEntry.class);
 
-    /** Maximum allowed regex pattern length to mitigate ReDoS risk. */
-    private static final int MAX_PATTERN_LENGTH = 200;
+    /** Maximum allowed regex pattern length. */
+    public static final int MAX_PATTERN_LENGTH = 500;
 
-    /** Timeout in milliseconds for regex matching to prevent ReDoS attacks. */
-    private static final long MATCH_TIMEOUT_MS = 100;
+    /** Timeout in milliseconds for regex matching to prevent ReDoS. */
+    public static final long MATCH_TIMEOUT_MS = 100;
 
-    private String name;
-    private String pattern;
-    private boolean enabled;
-    private String replacement;
+    private volatile String name;
+    private volatile String pattern;
+    private volatile boolean enabled;
+    private volatile String replacement;
 
-    /** Cached compiled pattern; {@code volatile} so reads are always fresh across threads. */
+    /** Cached compiled pattern; volatile so reads are always fresh across threads. */
     private volatile transient Pattern compiledPattern;
 
-    /** Single-thread executor for timeout-based regex matching. */
-    private static final ExecutorService MATCH_EXECUTOR =
-            Executors.newSingleThreadExecutor(r -> {
-                Thread t = new Thread(r, "redact-match");
-                t.setDaemon(true);
-                return t;
-            });
-
-    /**
-     * Creates a default enabled entry with empty name and pattern.
-     */
+    /** Creates a default enabled entry with empty name and pattern. */
     public RedactEntry() {
         this("", "", true, null);
     }
@@ -70,7 +55,7 @@ public class RedactEntry {
     /**
      * Creates a new redaction rule using the global replacement text.
      *
-     * @param name    human-readable display name for this rule
+     * @param name human-readable display name for this rule
      * @param pattern Java regex pattern string; compiled lazily on first access
      * @param enabled whether this rule is active
      */
@@ -81,16 +66,22 @@ public class RedactEntry {
     /**
      * Creates a new redaction rule with an optional per-rule replacement label.
      *
-     * @param name         human-readable display name for this rule
-     * @param pattern      Java regex pattern string; compiled lazily on first access
-     * @param enabled      whether this rule is active
-     * @param replacement  per-rule replacement text, or {@code null} to use the global default
+     * @param name human-readable display name for this rule
+     * @param pattern Java regex pattern string; compiled lazily on first access
+     * @param enabled whether this rule is active
+     * @param replacement per-rule replacement text, or {@code null} to use the global default
      */
     public RedactEntry(String name, String pattern, boolean enabled, String replacement) {
         this.name = name;
         this.pattern = pattern;
         this.enabled = enabled;
         this.replacement = replacement;
+    }
+
+    /** Creates a deep copy of another rule. */
+    public RedactEntry(RedactEntry other) {
+        this(other.name, other.pattern, other.enabled, other.replacement);
+        this.compiledPattern = other.compiledPattern;
     }
 
     /** @return the display name of this rule */
@@ -110,8 +101,6 @@ public class RedactEntry {
 
     /**
      * @param pattern the new regex pattern string; invalidates any cached compiled pattern.
-     *                Patterns exceeding {@link #MAX_PATTERN_LENGTH} are silently ignored by
-     *                {@link #getCompiledPattern()}.
      */
     public void setPattern(String pattern) {
         this.pattern = pattern;
@@ -139,28 +128,50 @@ public class RedactEntry {
     }
 
     /**
+     * Returns why this rule currently cannot be compiled, or {@code null} when it is valid.
+     */
+    public String getValidationError() {
+        String p = pattern;
+        if (p == null || p.isEmpty()) {
+            return "Pattern is empty";
+        }
+        if (p.length() > MAX_PATTERN_LENGTH) {
+            return "Pattern exceeds " + MAX_PATTERN_LENGTH + " characters";
+        }
+        try {
+            Pattern.compile(p);
+            return null;
+        } catch (Exception e) {
+            return e.getMessage();
+        }
+    }
+
+    /**
      * Returns the compiled {@link Pattern} for this rule, compiling it lazily on first access.
      *
      * @return the compiled pattern, or {@code null} if the pattern is empty or syntactically
      *     invalid
      */
     public Pattern getCompiledPattern() {
-        if (compiledPattern != null) {
-            return compiledPattern;
+        Pattern cached = compiledPattern;
+        if (cached != null) {
+            return cached;
         }
-        if (pattern == null || pattern.isEmpty() || pattern.length() > MAX_PATTERN_LENGTH) {
+        String p = pattern;
+        if (p == null || p.isEmpty() || p.length() > MAX_PATTERN_LENGTH) {
             return null;
         }
         try {
-            compiledPattern = Pattern.compile(pattern);
-            return compiledPattern;
+            Pattern compiled = Pattern.compile(p);
+            compiledPattern = compiled;
+            return compiled;
         } catch (Exception e) {
             return null;
         }
     }
 
     /**
-     * Tests if this pattern matches the given input with timeout protection.
+     * Tests whether this pattern matches the given input with deadline protection.
      *
      * @param input the string to test
      * @return {@code true} if a match is found, {@code false} if no match or timeout
@@ -170,14 +181,9 @@ public class RedactEntry {
         if (p == null || input == null) {
             return false;
         }
-        Future<Boolean> future = null;
         try {
-            future = MATCH_EXECUTOR.submit(() -> p.matcher(input).find());
-            return future.get(MATCH_TIMEOUT_MS, TimeUnit.MILLISECONDS);
-        } catch (TimeoutException e) {
-            if (future != null) {
-                future.cancel(true);
-            }
+            return p.matcher(RegexDeadline.wrap(input, MATCH_TIMEOUT_MS)).find();
+        } catch (RegexDeadline.TimeoutException e) {
             LOGGER.warn("Regex timed out after {}ms for pattern: {}", MATCH_TIMEOUT_MS, pattern);
             return false;
         } catch (Exception e) {

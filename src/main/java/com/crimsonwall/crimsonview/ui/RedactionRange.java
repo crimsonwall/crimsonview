@@ -19,34 +19,61 @@ package com.crimsonwall.crimsonview.ui;
 
 import com.crimsonwall.crimsonview.redact.RedactConfig;
 import com.crimsonwall.crimsonview.redact.RedactEntry;
+import com.crimsonwall.crimsonview.redact.RegexDeadline;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import org.parosproxy.paros.Constant;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
 
 /**
- * Typed representation of a redaction match range carrying its per-entry replacement text.
+ * Typed representation of a redaction match range carrying its replacement text.
  *
- * <p>Also provides a shared static utility for collecting, sorting, and merging regex match
- * ranges — eliminating the duplicated logic that previously existed in both {@link BodyBeautifier}
- * and {@link HttpMessageRenderer}.
+ * <p>Supports capture-group prefix preservation: contiguous leading capture groups (for example the
+ * {@code Authorization: } prefix in a header rule) are kept visible and only the secret portion is
+ * replaced.
  */
 public record RedactionRange(int start, int end, String replacement) {
 
+    private static final Logger LOGGER = LogManager.getLogger(RedactionRange.class);
+
+    private static final String WITHHELD_KEY = "crimsonview.redact.withheld";
+    private static final String WITHHELD_DEFAULT = "[not redacted: content withheld]";
+
+    /** Returns the note that replaces text that a rule could not check. */
+    public static String withheldNote() {
+        if (Constant.messages != null && Constant.messages.containsKey(WITHHELD_KEY)) {
+            return Constant.messages.getString(WITHHELD_KEY);
+        }
+        return WITHHELD_DEFAULT;
+    }
+
+    private static List<RedactionRange> withholdAll(String input) {
+        List<RedactionRange> all = new ArrayList<>(1);
+        all.add(new RedactionRange(0, input.length(), withheldNote()));
+        return all;
+    }
+
     /**
      * Collects all regex match ranges from the given active entries against {@code input}, then
-     * merges overlapping ranges. When two ranges overlap, the replacement text from the
-     * wider-matching rule is kept.
+     * merges overlapping ranges. Each regex match is deadline-protected to stop ReDoS.
      *
-     * @param input         the text to scan
+     * @param input the text to scan
      * @param activeEntries the active redaction entries
-     * @param config        the redaction config (used to resolve per-entry replacement text)
-     * @param maxMatches    cap on total matches to collect
+     * @param config the redaction config (used to resolve per-entry replacement text)
+     * @param maxMatches cap on total matches to collect
      * @return sorted, merged list of {@link RedactionRange} instances
      */
     public static List<RedactionRange> collectAndMerge(
             String input, List<RedactEntry> activeEntries, RedactConfig config, int maxMatches) {
         List<RedactionRange> matches = new ArrayList<>(Math.min(maxMatches, 64));
+        if (input == null || input.isEmpty() || activeEntries == null || config == null) {
+            return matches;
+        }
+        // A long input needs more time. The limit stays below two seconds for each rule.
+        long budget = Math.min(2_000L, RedactEntry.MATCH_TIMEOUT_MS + input.length() / 2_000);
         for (RedactEntry entry : activeEntries) {
             Pattern p = entry.getCompiledPattern();
             if (p == null) {
@@ -54,17 +81,27 @@ public record RedactionRange(int start, int end, String replacement) {
             }
             String replacement = config.getReplacementForEntry(entry);
             try {
-                Matcher m = p.matcher(input);
+                Matcher m = p.matcher(RegexDeadline.wrap(input, budget));
                 while (m.find()) {
-                    if (matches.size() >= maxMatches) {
-                        break;
+                    int start = m.start();
+                    int end = m.end();
+                    if (end <= start) {
+                        continue;
                     }
-                    matches.add(new RedactionRange(m.start(), m.end(), replacement));
+                    // More matches than the limit would leave secrets in clear text.
+                    if (matches.size() >= maxMatches) {
+                        return withholdAll(input);
+                    }
+                    int rangeStart = preservePrefix(input, m, start, end);
+                    matches.add(new RedactionRange(rangeStart, end, replacement));
                 }
-            } catch (Exception ignored) {
-            }
-            if (matches.size() >= maxMatches) {
-                break;
+            } catch (RuntimeException | StackOverflowError e) {
+                // A rule that cannot finish can miss a secret. Withhold the full text.
+                LOGGER.warn(
+                        "Redaction rule '{}' did not finish; content withheld: {}",
+                        entry.getName(),
+                        e.getClass().getSimpleName());
+                return withholdAll(input);
             }
         }
         if (matches.isEmpty()) {
@@ -73,10 +110,11 @@ public record RedactionRange(int start, int end, String replacement) {
         // Sort by start ascending; ties broken by longer span first so wider ranges win
         matches.sort(
                 (a, b) -> {
-                    int cmp = Integer.compare(a.start, b.start);
-                    return (cmp != 0) ? cmp : Integer.compare(b.end, a.end);
+                    int cmp = Integer.compare(a.start(), b.start());
+                    return (cmp != 0) ? cmp : Integer.compare(b.end(), a.end());
                 });
-        // Merge overlapping ranges; when extending, keep replacement from the wider match
+        // Merge only true overlaps; adjacent spans stay separate so independent secrets get their
+        // own replacements.
         List<RedactionRange> merged = new ArrayList<>(matches.size());
         for (RedactionRange match : matches) {
             if (merged.isEmpty()) {
@@ -84,15 +122,52 @@ public record RedactionRange(int start, int end, String replacement) {
                 continue;
             }
             RedactionRange last = merged.get(merged.size() - 1);
-            if (match.start <= last.end) {
-                // Overlapping — extend end and keep replacement from the wider-matching rule
-                String bestReplacement = (match.end > last.end) ? match.replacement : last.replacement;
-                merged.set(merged.size() - 1,
-                        new RedactionRange(last.start, Math.max(last.end, match.end), bestReplacement));
+            if (match.start() < last.end()) {
+                String bestReplacement =
+                        (match.end() > last.end()) ? match.replacement() : last.replacement();
+                merged.set(
+                        merged.size() - 1,
+                        new RedactionRange(
+                                last.start(), Math.max(last.end(), match.end()), bestReplacement));
             } else {
                 merged.add(match);
             }
         }
         return merged;
+    }
+
+    /**
+     * Computes the effective start of the redacted span by preserving contiguous leading capture
+     * groups that begin at the match start (and do not cover the whole match). Any whitespace
+     * immediately after the preserved prefix is kept as part of the prefix as well.
+     */
+    private static int preservePrefix(String input, Matcher m, int matchStart, int matchEnd) {
+        int prefixEnd = matchStart;
+        int groups = m.groupCount();
+        for (int g = 1; g <= groups; g++) {
+            int gs;
+            int ge;
+            try {
+                gs = m.start(g);
+                ge = m.end(g);
+            } catch (Exception e) {
+                break;
+            }
+            if (gs < 0 || ge <= gs) {
+                break;
+            }
+            if (gs == prefixEnd && ge < matchEnd) {
+                prefixEnd = ge;
+            } else {
+                break;
+            }
+        }
+        if (prefixEnd == matchStart) {
+            return matchStart;
+        }
+        while (prefixEnd < matchEnd && Character.isWhitespace(input.charAt(prefixEnd))) {
+            prefixEnd++;
+        }
+        return prefixEnd >= matchEnd ? matchStart : prefixEnd;
     }
 }

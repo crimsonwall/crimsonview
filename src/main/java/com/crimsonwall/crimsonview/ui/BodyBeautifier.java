@@ -58,13 +58,12 @@ public final class BodyBeautifier {
     private static final int MAX_JSON_INPUT = 300_000;
     private static final int MAX_XML_INPUT = 50_000;
     private static final int MAX_HTML_INPUT = 50_000;
+    private static final int MAX_JSON_HIGHLIGHT = 60_000;
     private static final int MAX_PLAIN_LENGTH = 200_000;
     private static final int MAX_TAG_NAME_LENGTH = 1_024;
     private static final int MAX_ATTR_VALUE_LENGTH = 10_000;
     private static final int MAX_XML_ATTRS = 100;
     private static final int MAX_XML_HIGHLIGHT_TOTAL = 500_000;
-    private static final int MAX_INSERT_LENGTH = 100_000;
-    private static final int MAX_REDACT_INPUT = 100_000;
 
     private static final String TRUNCATION_NOTE = "\n\n--- Body truncated at %d characters ---\n";
 
@@ -151,31 +150,75 @@ public final class BodyBeautifier {
         String charset = extractCharset(contentType);
         String body = bytesToString(bodyBytes, charset);
 
-        if (renderer.isRedactEnabled()) {
-            body = redactBody(body, renderer);
-        }
-
+        boolean truncated = false;
         if (body.length() > MAX_BODY_LENGTH) {
             body = body.substring(0, MAX_BODY_LENGTH);
+            truncated = true;
+        }
+
+        // Remove marker bytes from the input in all modes.
+        body = sanitizeSentinels(body);
+
+        // XML is formatted first and redacted in renderXml. Markers are not legal XML.
+        if (renderer.isRedactEnabled() && !isXml(contentType)) {
+            body = redactBody(body, renderer);
         }
 
         if (contentType == null) {
             renderPlain(doc, body, renderer);
-            return;
+        } else {
+            String lower = contentType.toLowerCase();
+            if (lower.contains("application/json") || lower.contains("text/json")) {
+                renderJson(doc, body, renderer);
+            } else if (isXml(contentType)) {
+                renderXml(doc, body, renderer);
+            } else if (lower.contains("text/html")) {
+                renderHtml(doc, body, renderer);
+            } else {
+                renderPlain(doc, body, renderer);
+            }
+        }
+        if (truncated) {
+            appendText(
+                    doc,
+                    String.format(TRUNCATION_NOTE, MAX_BODY_LENGTH),
+                    renderer.getAttrOffset());
+        }
+    }
+
+    private static boolean isXml(String contentType) {
+        if (contentType == null) {
+            return false;
         }
         String lower = contentType.toLowerCase();
+        return !lower.contains("json")
+                && (lower.contains("application/xml")
+                        || lower.contains("text/xml")
+                        || (lower.contains("application/") && lower.contains("+xml")));
+    }
 
-        if (lower.contains("application/json") || lower.contains("text/json")) {
-            renderJson(doc, body, renderer);
-        } else if (lower.contains("application/xml")
-                || lower.contains("text/xml")
-                || (lower.contains("application/") && lower.contains("+xml"))) {
-            renderXml(doc, body, renderer);
-        } else if (lower.contains("text/html")) {
-            renderHtml(doc, body, renderer);
-        } else {
-            renderPlain(doc, body, renderer);
+    // Extra text that redaction can see after the cut, so a secret at the edge stays complete.
+    private static final int EXPORT_OVERLAP = 10_000;
+
+    /**
+     * Redacts a body for a text export and limits its length. The method cuts the input before
+     * redaction, so a large body does not use up the time budget.
+     *
+     * @param body the body text
+     * @param config the redaction configuration
+     * @param limit the most characters to return
+     * @return the redacted text
+     */
+    static String redactForExport(String body, RedactConfig config, int limit) {
+        boolean cut = body.length() > limit + EXPORT_OVERLAP;
+        String input = cut ? body.substring(0, limit + EXPORT_OVERLAP) : body;
+        String redacted = redactBodyPlain(input, config);
+        if (redacted.equals(RedactionRange.withheldNote())) {
+            return redacted;
         }
+        // The end of a cut input can hold a part of a secret. Remove it.
+        int keep = cut ? redacted.length() - EXPORT_OVERLAP : redacted.length();
+        return redacted.substring(0, Math.max(0, Math.min(limit, keep)));
     }
 
     /**
@@ -198,19 +241,14 @@ public final class BodyBeautifier {
             return body;
         }
 
-        String input = body.length() > MAX_REDACT_INPUT ? body.substring(0, MAX_REDACT_INPUT) : body;
-        input = sanitizeSentinels(input);
+        String input = sanitizeSentinels(body);
 
         List<RedactionRange> merged = collectMergedRangesWithReplacement(input, activeEntries, config);
         if (merged.isEmpty()) {
             return body;
         }
 
-        StringBuilder result = buildRedactedStringWithSentinels(input, merged);
-        if (body.length() > MAX_REDACT_INPUT) {
-            result.append(body, MAX_REDACT_INPUT, body.length());
-        }
-        return result.toString();
+        return buildRedactedStringWithSentinels(input, merged).toString();
     }
 
     /**
@@ -231,22 +269,17 @@ public final class BodyBeautifier {
             return body;
         }
 
-        String input = body.length() > MAX_REDACT_INPUT ? body.substring(0, MAX_REDACT_INPUT) : body;
-        input = sanitizeSentinels(input);
+        String input = sanitizeSentinels(body);
 
         List<RedactionRange> merged = collectMergedRangesWithReplacement(input, activeEntries, config);
         if (merged.isEmpty()) {
             return body;
         }
 
-        StringBuilder result = buildRedactedStringPlain(input, merged);
-        if (body.length() > MAX_REDACT_INPUT) {
-            result.append(body, MAX_REDACT_INPUT, body.length());
-        }
-        return result.toString();
+        return buildRedactedStringPlain(input, merged).toString();
     }
 
-    private static final int MAX_REDACT_MATCHES = 500;
+    private static final int MAX_REDACT_MATCHES = 1_000_000;
 
     /**
      * Collects all regex match ranges from all active entries against {@code input}, then merges
@@ -263,7 +296,7 @@ public final class BodyBeautifier {
     /** Builds the redacted output string with sentinel-wrapped replacement for colour tracking. */
     private static StringBuilder buildRedactedStringWithSentinels(
             String input, List<RedactionRange> merged) {
-        StringBuilder result = new StringBuilder(Math.min(input.length(), MAX_REDACT_INPUT * 2));
+        StringBuilder result = new StringBuilder(input.length() + 64);
         int pos = 0;
         for (RedactionRange range : merged) {
             if (range.start() > pos) {
@@ -281,7 +314,7 @@ public final class BodyBeautifier {
     /** Builds the redacted output string with plain replacement text (no sentinels). */
     private static StringBuilder buildRedactedStringPlain(
             String input, List<RedactionRange> merged) {
-        StringBuilder result = new StringBuilder(Math.min(input.length(), MAX_REDACT_INPUT * 2));
+        StringBuilder result = new StringBuilder(input.length() + 64);
         int pos = 0;
         for (RedactionRange range : merged) {
             if (range.start() > pos) {
@@ -343,6 +376,11 @@ public final class BodyBeautifier {
             return;
         }
         String pretty = prettyPrintJson(json);
+        // Highlighting adds one text run for each token. It is too slow for large bodies.
+        if (pretty.length() > MAX_JSON_HIGHLIGHT) {
+            renderPlain(doc, pretty, renderer);
+            return;
+        }
         highlightJson(doc, pretty, renderer);
     }
 
@@ -411,9 +449,21 @@ public final class BodyBeautifier {
                 case ']':
                 case '}':
                     indent = Math.max(0, indent - 2);
-                    out.append('\n');
-                    out.append(" ".repeat(indent));
-                    out.append(c);
+                    {
+                        int last = out.length() - 1;
+                        while (last >= 0 && Character.isWhitespace(out.charAt(last))) {
+                            last--;
+                        }
+                        if (last >= 0 && (out.charAt(last) == '{' || out.charAt(last) == '[')) {
+                            // Keep empty containers compact: {}, []
+                            out.setLength(last + 1);
+                            out.append(c);
+                        } else {
+                            out.append('\n');
+                            out.append(" ".repeat(indent));
+                            out.append(c);
+                        }
+                    }
                     break;
                 case ',':
                     out.append(c);
@@ -452,50 +502,71 @@ public final class BodyBeautifier {
 
         int i = 0;
         int len = json.length();
-        int segmentStart = 0;
-        SimpleAttributeSet currentAttr = null;
-
         while (i < len) {
             char c = json.charAt(i);
 
             if (c == '\001' && json.startsWith(REDACT_START, i)) {
                 int end = json.indexOf(REDACT_END, i);
                 if (end >= 0) {
-                    if (i > segmentStart && currentAttr != null) {
-                        appendText(doc, json.substring(segmentStart, i), currentAttr);
-                    }
                     String replacement = json.substring(i + REDACT_START.length(), end);
                     appendText(doc, replacement, attrRedacted);
-                    currentAttr = null;
                     i = end + REDACT_END.length();
-                    segmentStart = i;
                     continue;
                 }
             }
 
-            SimpleAttributeSet attr;
-            int nextI = i;
-
-            if (c == ' ' || c == '\n' || c == '\r' || c == '\t') {
-                attr = attrPunct;
-                nextI = i + 1;
-            } else if (c == '{' || c == '}' || c == '[' || c == ']' || c == ':' || c == ',') {
-                attr = attrPunct;
-                nextI = i + 1;
-            } else if (c == '"') {
-                int start = i;
+            if (Character.isWhitespace(c)
+                    || c == '{'
+                    || c == '}'
+                    || c == '['
+                    || c == ']'
+                    || c == ':'
+                    || c == ',') {
+                appendText(doc, String.valueOf(c), attrPunct);
                 i++;
+                continue;
+            }
+
+            if (c == '"') {
+                // Scan the string token, splitting around embedded redaction sentinels so
+                // redacted values inside JSON strings are rendered in the redacted colour.
+                i++;
+                List<String> segments = new ArrayList<>();
+                List<Boolean> redacted = new ArrayList<>();
+                StringBuilder normal = new StringBuilder();
+                normal.append('"');
                 while (i < len) {
                     char sc = json.charAt(i);
                     if (sc == '\\' && i + 1 < len) {
+                        normal.append(json, i, i + 2);
                         i += 2;
                         continue;
                     }
+                    if (sc == '\001' && json.startsWith(REDACT_START, i)) {
+                        int end = json.indexOf(REDACT_END, i);
+                        if (end >= 0) {
+                            if (normal.length() > 0) {
+                                segments.add(normal.toString());
+                                redacted.add(Boolean.FALSE);
+                                normal.setLength(0);
+                            }
+                            segments.add(json.substring(i + REDACT_START.length(), end));
+                            redacted.add(Boolean.TRUE);
+                            i = end + REDACT_END.length();
+                            continue;
+                        }
+                    }
                     if (sc == '"') {
+                        normal.append(sc);
                         i++;
                         break;
                     }
+                    normal.append(sc);
                     i++;
+                }
+                if (normal.length() > 0) {
+                    segments.add(normal.toString());
+                    redacted.add(Boolean.FALSE);
                 }
                 boolean isKey = false;
                 int peek = i;
@@ -505,15 +576,17 @@ public final class BodyBeautifier {
                 if (peek < len && json.charAt(peek) == ':') {
                     isKey = true;
                 }
-                SimpleAttributeSet stringAttr = isKey ? attrKey : attrString;
-                if (currentAttr != null && currentAttr != stringAttr && segmentStart < start) {
-                    appendText(doc, json.substring(segmentStart, start), currentAttr);
+                SimpleAttributeSet base = isKey ? attrKey : attrString;
+                for (int s = 0; s < segments.size(); s++) {
+                    appendText(
+                            doc,
+                            segments.get(s),
+                            redacted.get(s).booleanValue() ? attrRedacted : base);
                 }
-                appendText(doc, json.substring(start, i), stringAttr);
-                currentAttr = stringAttr;
-                segmentStart = i;
                 continue;
-            } else if (c == '-' || (c >= '0' && c <= '9')) {
+            }
+
+            if (c == '-' || (c >= '0' && c <= '9')) {
                 int start = i;
                 while (i < len) {
                     char nc = json.charAt(i);
@@ -528,57 +601,28 @@ public final class BodyBeautifier {
                         break;
                     }
                 }
-                if (currentAttr != null && currentAttr != attrNumber && segmentStart < start) {
-                    appendText(doc, json.substring(segmentStart, start), currentAttr);
-                }
                 appendText(doc, json.substring(start, i), attrNumber);
-                currentAttr = attrNumber;
-                segmentStart = i;
                 continue;
-            } else if (json.startsWith("true", i)) {
-                if (currentAttr != null && currentAttr != attrBoolNull && segmentStart < i) {
-                    appendText(doc, json.substring(segmentStart, i), currentAttr);
-                }
+            }
+
+            if (json.startsWith("true", i)) {
                 appendText(doc, "true", attrBoolNull);
-                currentAttr = attrBoolNull;
                 i += 4;
-                segmentStart = i;
                 continue;
-            } else if (json.startsWith("false", i)) {
-                if (currentAttr != null && currentAttr != attrBoolNull && segmentStart < i) {
-                    appendText(doc, json.substring(segmentStart, i), currentAttr);
-                }
+            }
+            if (json.startsWith("false", i)) {
                 appendText(doc, "false", attrBoolNull);
-                currentAttr = attrBoolNull;
                 i += 5;
-                segmentStart = i;
                 continue;
-            } else if (json.startsWith("null", i)) {
-                if (currentAttr != null && currentAttr != attrBoolNull && segmentStart < i) {
-                    appendText(doc, json.substring(segmentStart, i), currentAttr);
-                }
+            }
+            if (json.startsWith("null", i)) {
                 appendText(doc, "null", attrBoolNull);
-                currentAttr = attrBoolNull;
                 i += 4;
-                segmentStart = i;
                 continue;
-            } else {
-                attr = attrPunct;
-                nextI = i + 1;
             }
 
-            if (currentAttr != attr) {
-                if (segmentStart < i && currentAttr != null) {
-                    appendText(doc, json.substring(segmentStart, i), currentAttr);
-                }
-                currentAttr = attr;
-                segmentStart = i;
-            }
-            i = nextI;
-        }
-
-        if (segmentStart < len && currentAttr != null) {
-            appendText(doc, json.substring(segmentStart, len), currentAttr);
+            appendText(doc, String.valueOf(c), attrPunct);
+            i++;
         }
     }
 
@@ -591,17 +635,19 @@ public final class BodyBeautifier {
      */
     static void renderXml(StyledDocument doc, String xml, HttpMessageRenderer renderer) {
         if (xml.length() > MAX_XML_INPUT) {
-            renderPlain(doc, xml, renderer);
+            renderPlain(
+                    doc,
+                    renderer.isRedactEnabled() ? redactBody(xml, renderer) : xml,
+                    renderer);
             return;
         }
-        // Redaction sentinels break XSLT parsing — strip them, pretty-print, then re-apply.
-        boolean hadSentinels = xml.indexOf('\001') >= 0;
-        String cleanXml = hadSentinels ? sanitizeSentinels(xml) : xml;
-        String pretty = prettyPrintXml(cleanXml);
+        // Pretty-print raw XML first, then apply redaction once; this avoids feeding sentinel
+        // control characters through the XSLT processor and keeps redacted spans styled.
+        String pretty = prettyPrintXml(xml);
         if (pretty.length() > MAX_XML_HIGHLIGHT_TOTAL) {
             pretty = pretty.substring(0, MAX_XML_HIGHLIGHT_TOTAL);
         }
-        if (hadSentinels && renderer.isRedactEnabled()) {
+        if (renderer.isRedactEnabled()) {
             pretty = redactBody(pretty, renderer);
         }
         highlightXml(doc, pretty, renderer);
@@ -705,7 +751,8 @@ public final class BodyBeautifier {
                                 totalInserted);
                 continue;
             }
-            int start = i;
+            // Always take one character, or a lone sentinel byte stops the loop.
+            int start = i++;
             while (i < len && xml.charAt(i) != '<' && xml.charAt(i) != '\001') {
                 i++;
             }
@@ -849,7 +896,8 @@ public final class BodyBeautifier {
      * @param renderer the renderer supplying colour attributes
      */
     static void renderHtml(StyledDocument doc, String html, HttpMessageRenderer renderer) {
-        if (html.length() > MAX_HTML_INPUT) {
+        boolean truncated = html.length() > MAX_HTML_INPUT;
+        if (truncated) {
             html = html.substring(0, MAX_HTML_INPUT);
         }
         try {
@@ -858,6 +906,12 @@ public final class BodyBeautifier {
             // HTML is not guaranteed to be valid XML; fall back to plain text on error
             renderer.clearDocument(doc);
             renderPlain(doc, html, renderer);
+        }
+        if (truncated) {
+            appendText(
+                    doc,
+                    String.format(TRUNCATION_NOTE, MAX_HTML_INPUT),
+                    renderer.getAttrOffset());
         }
     }
 
@@ -969,9 +1023,6 @@ public final class BodyBeautifier {
         if (text == null || text.isEmpty()) {
             return;
         }
-        if (text.length() > MAX_INSERT_LENGTH) {
-            text = text.substring(0, MAX_INSERT_LENGTH) + "\n...[truncated]";
-        }
         try {
             doc.insertString(doc.getLength(), text, attr);
         } catch (Exception ignored) {
@@ -993,17 +1044,6 @@ public final class BodyBeautifier {
         try {
             doc.insertString(doc.getLength(), text, attr);
         } catch (Exception ignored) {
-        }
-    }
-
-    private static void flushSegment(
-            StyledDocument doc,
-            StringBuilder segment,
-            SimpleAttributeSet oldAttr,
-            SimpleAttributeSet newAttr) {
-        if (oldAttr != null && oldAttr != newAttr && segment.length() > 0) {
-            appendText(doc, segment.toString(), oldAttr);
-            segment.setLength(0);
         }
     }
 

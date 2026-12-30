@@ -20,25 +20,55 @@ package com.crimsonwall.crimsonview.ui;
 import com.crimsonwall.crimsonview.db.AnnotationTable;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Predicate;
+import java.util.function.UnaryOperator;
 import javax.swing.text.SimpleAttributeSet;
 import javax.swing.text.StyledDocument;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
 
 /**
- * In-memory store for user-initiated manual redactions, keyed by history ID and pane.
+ * Thread-safe in-memory store for user-initiated manual redactions, keyed by history ID and pane.
  *
- * <p>Each redaction records the original document position and length so that it can be
- * re-applied after a fresh render. Redactions are applied from end-to-start to preserve
- * earlier positions.
+ * <p>Each redaction records the document position, length, and the original rendered text so it
+ * can be safely re-anchored after a fresh render. Reads return immutable snapshots.
  */
 public final class ManualRedactStore {
 
-    private static final int MAX_STORED_MESSAGES = 500;
+    private static final Logger LOGGER = LogManager.getLogger(ManualRedactStore.class);
+    private static final int MAX_STORED_PANES = 500;
+    private static final int MAX_WILDCARD_SPAN = 5_000;
+
+    /** One manual redaction anchored to rendered text. */
+    public static final class ManualRedaction {
+        private final int start;
+        private final int length;
+        private final String originalText;
+
+        public ManualRedaction(int start, int length, String originalText) {
+            this.start = start;
+            this.length = length;
+            this.originalText = originalText;
+        }
+
+        public int getStart() {
+            return start;
+        }
+
+        public int getLength() {
+            return length;
+        }
+
+        public String getOriginalText() {
+            return originalText;
+        }
+    }
 
     private static final class PaneKey {
         final int historyId;
@@ -63,33 +93,47 @@ public final class ManualRedactStore {
         }
     }
 
-    private final Map<PaneKey, List<int[]>> store = new HashMap<>();
-    private final List<PaneKey> insertionOrder = new ArrayList<>();
+    private final Map<PaneKey, List<ManualRedaction>> store =
+            new LinkedHashMap<PaneKey, List<ManualRedaction>>(16, 0.75f, true) {
+                private static final long serialVersionUID = 1L;
+
+                @Override
+                protected boolean removeEldestEntry(
+                        Map.Entry<PaneKey, List<ManualRedaction>> eldest) {
+                    return size() > MAX_STORED_PANES;
+                }
+            };
 
     public ManualRedactStore() {}
 
-    public List<int[]> getRedactions(int historyId, boolean isRequest) {
-        List<int[]> list = store.get(new PaneKey(historyId, isRequest));
-        return (list != null) ? Collections.unmodifiableList(list) : Collections.emptyList();
+    public synchronized List<ManualRedaction> getRedactions(int historyId, boolean isRequest) {
+        List<ManualRedaction> list = store.get(new PaneKey(historyId, isRequest));
+        return (list != null) ? List.copyOf(list) : Collections.emptyList();
     }
 
-    public void addRedaction(int historyId, boolean isRequest, int start, int originalLength) {
+    public synchronized void addRedaction(
+            int historyId, boolean isRequest, int start, int originalLength, String originalText) {
         PaneKey key = new PaneKey(historyId, isRequest);
-        List<int[]> list = store.computeIfAbsent(key, k -> new ArrayList<>());
-        list.add(new int[]{start, originalLength});
-        insertionOrder.add(key);
-        evictIfNeeded();
+        store.computeIfAbsent(key, k -> new ArrayList<>())
+                .add(new ManualRedaction(start, originalLength, originalText));
     }
 
-    public void clearRedactions(int historyId, boolean isRequest) {
+    public synchronized void setRedactions(
+            int historyId, boolean isRequest, List<ManualRedaction> redactions) {
         PaneKey key = new PaneKey(historyId, isRequest);
-        store.remove(key);
-        insertionOrder.remove(key);
+        if (redactions == null || redactions.isEmpty()) {
+            store.remove(key);
+        } else {
+            store.put(key, new ArrayList<>(redactions));
+        }
     }
 
-    public void clearAll() {
+    public synchronized void clearRedactions(int historyId, boolean isRequest) {
+        store.remove(new PaneKey(historyId, isRequest));
+    }
+
+    public synchronized void clearAll() {
         store.clear();
-        insertionOrder.clear();
     }
 
     /**
@@ -97,7 +141,7 @@ public final class ManualRedactStore {
      *
      * @return set of history IDs
      */
-    public Set<Integer> getHistoryIds() {
+    public synchronized Set<Integer> getHistoryIds() {
         Set<Integer> ids = new HashSet<>();
         for (PaneKey key : store.keySet()) {
             ids.add(key.historyId);
@@ -106,56 +150,185 @@ public final class ManualRedactStore {
     }
 
     /**
-     * Flushes all in-memory manual redactions to the session database (insert-only).
-     * The caller is responsible for deleting existing rows before calling this method.
-     *
-     * @param table the annotation database table
+     * Flushes all in-memory manual redactions to the session database (insert-only). The caller is
+     * responsible for deleting existing rows before calling this method.
      */
-    public void flushToDb(AnnotationTable table) {
+    public synchronized void flushToDb(AnnotationTable table) {
         if (table == null) {
             return;
         }
-        for (Map.Entry<PaneKey, List<int[]>> entry : store.entrySet()) {
+        for (Map.Entry<PaneKey, List<ManualRedaction>> entry : store.entrySet()) {
             PaneKey key = entry.getKey();
-            for (int[] r : entry.getValue()) {
-                table.insert(key.historyId, key.isRequest,
-                        "MANUAL_REDACT", r[0], r[1], 0, null);
+            for (ManualRedaction r : entry.getValue()) {
+                table.insert(
+                        key.historyId,
+                        key.isRequest,
+                        "MANUAL_REDACT",
+                        r.getStart(),
+                        r.getLength(),
+                        0,
+                        null,
+                        r.getOriginalText());
             }
         }
     }
 
     /**
      * Applies stored manual redactions to a {@link StyledDocument}, replacing each recorded span
-     * with the given replacement text in the redacted style. Redactions are applied from
-     * end-to-start so that earlier positions remain valid.
+     * with the given replacement text in the redacted style.
      */
     public static void applyToDocument(
             StyledDocument doc,
-            List<int[]> redactions,
+            List<ManualRedaction> redactions,
             SimpleAttributeSet redactedAttr,
             String replacementText) {
+        applyToDocument(
+                doc,
+                redactions,
+                redactedAttr,
+                replacementText,
+                UnaryOperator.identity(),
+                anchor -> false);
+    }
+
+    /**
+     * Applies manual redactions. Each occurrence of the recorded text is redacted, because the
+     * text can move when the redaction settings differ. When the text cannot be found, the whole
+     * document is withheld.
+     *
+     * @param doc the document
+     * @param redactions stored redactions
+     * @param redactedAttr style of the replacement text
+     * @param replacementText replacement text
+     * @param redactedForm returns the text as the automatic rules show it
+     * @param hiddenByRules returns true when the automatic rules hide every copy of the text
+     */
+    public static void applyToDocument(
+            StyledDocument doc,
+            List<ManualRedaction> redactions,
+            SimpleAttributeSet redactedAttr,
+            String replacementText,
+            UnaryOperator<String> redactedForm,
+            Predicate<String> hiddenByRules) {
         if (doc == null || redactions == null || redactions.isEmpty()) {
             return;
         }
-        List<int[]> sorted = new ArrayList<>(redactions);
-        sorted.sort((a, b) -> Integer.compare(b[0], a[0]));
-        for (int[] r : sorted) {
-            int start = r[0];
-            int len = r[1];
-            try {
-                if (start >= 0 && start + len <= doc.getLength()) {
-                    doc.remove(start, len);
-                    doc.insertString(start, replacementText, redactedAttr);
-                }
-            } catch (Exception ignored) {
+        int docLen = doc.getLength();
+        if (docLen == 0) {
+            return;
+        }
+        String replacement = (replacementText != null) ? replacementText : "[redacted]";
+        String fullText;
+        try {
+            fullText = doc.getText(0, docLen);
+        } catch (Exception e) {
+            return;
+        }
+        List<int[]> resolved = new ArrayList<>();
+        for (ManualRedaction r : redactions) {
+            String anchor = r.getOriginalText();
+            if (anchor == null || anchor.isEmpty()) {
+                // Old rows have no text. Only the position is known.
+                int start = Math.max(0, Math.min(r.getStart(), docLen - 1));
+                int len = Math.min(Math.max(1, r.getLength()), docLen - start);
+                resolved.add(new int[] {start, start + len});
+                continue;
             }
+            List<int[]> spans = findAll(fullText, anchor);
+            if (spans.isEmpty()) {
+                if (hiddenByRules.test(anchor)) {
+                    continue;
+                }
+                String form = redactedForm.apply(anchor);
+                if (!anchor.equals(form)) {
+                    spans = findAll(fullText, form);
+                }
+            }
+            if (spans.isEmpty()) {
+                spans = findAround(fullText, anchor, replacement);
+            }
+            if (spans.isEmpty()) {
+                withhold(doc, redactedAttr);
+                return;
+            }
+            resolved.addAll(spans);
+        }
+        replaceSpans(doc, resolved, redactedAttr, replacement);
+    }
+
+    private static List<int[]> findAll(String text, String anchor) {
+        List<int[]> spans = new ArrayList<>();
+        int pos = 0;
+        while (!anchor.isEmpty() && (pos = text.indexOf(anchor, pos)) != -1) {
+            spans.add(new int[] {pos, pos + anchor.length()});
+            pos += anchor.length();
+        }
+        return spans;
+    }
+
+    /**
+     * Finds text that had a replacement inside it when the user selected it. The parts before and
+     * after the replacement must both exist.
+     */
+    private static List<int[]> findAround(String text, String anchor, String replacement) {
+        List<int[]> spans = new ArrayList<>();
+        int first = replacement.isEmpty() ? -1 : anchor.indexOf(replacement);
+        if (first <= 0) {
+            return spans;
+        }
+        String head = anchor.substring(0, first);
+        String tail = anchor.substring(anchor.lastIndexOf(replacement) + replacement.length());
+        if (tail.isEmpty()) {
+            return spans;
+        }
+        int pos = 0;
+        while ((pos = text.indexOf(head, pos)) != -1) {
+            int end = text.indexOf(tail, pos + head.length());
+            if (end < 0 || end - pos > MAX_WILDCARD_SPAN) {
+                pos += head.length();
+                continue;
+            }
+            spans.add(new int[] {pos, end + tail.length()});
+            pos = end + tail.length();
+        }
+        return spans;
+    }
+
+    private static void withhold(StyledDocument doc, SimpleAttributeSet attr) {
+        LOGGER.warn("A manual redaction was not found. The content is withheld.");
+        try {
+            doc.remove(0, doc.getLength());
+            doc.insertString(0, RedactionRange.withheldNote(), attr);
+        } catch (Exception e) {
+            LOGGER.warn("Cannot withhold the content", e);
         }
     }
 
-    private void evictIfNeeded() {
-        while (store.size() > MAX_STORED_MESSAGES && !insertionOrder.isEmpty()) {
-            PaneKey oldest = insertionOrder.remove(0);
-            store.remove(oldest);
+    /** Merges overlapping spans and replaces them from the end to the start. */
+    private static void replaceSpans(
+            StyledDocument doc,
+            List<int[]> spans,
+            SimpleAttributeSet attr,
+            String replacement) {
+        spans.sort((a, b) -> Integer.compare(a[0], b[0]));
+        List<int[]> merged = new ArrayList<>();
+        for (int[] span : spans) {
+            int[] last = merged.isEmpty() ? null : merged.get(merged.size() - 1);
+            if (last != null && span[0] < last[1]) {
+                last[1] = Math.max(last[1], span[1]);
+            } else {
+                merged.add(span);
+            }
+        }
+        for (int i = merged.size() - 1; i >= 0; i--) {
+            int start = merged.get(i)[0];
+            int end = merged.get(i)[1];
+            try {
+                doc.remove(start, end - start);
+                doc.insertString(start, replacement, attr);
+            } catch (Exception e) {
+                LOGGER.debug("Failed to apply manual redaction", e);
+            }
         }
     }
 }

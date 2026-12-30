@@ -35,17 +35,24 @@ public final class TextAnnotation {
     private final Type type;
     private final Color color;
     private final String label;
+    private final String anchorText;
 
     public TextAnnotation(int start, int length, Type type, Color color) {
-        this(start, length, type, color, null);
+        this(start, length, type, color, null, null);
     }
 
     public TextAnnotation(int start, int length, Type type, Color color, String label) {
+        this(start, length, type, color, label, null);
+    }
+
+    public TextAnnotation(
+            int start, int length, Type type, Color color, String label, String anchorText) {
         this.start = start;
         this.length = length;
         this.type = Objects.requireNonNull(type);
         this.color = Objects.requireNonNull(color);
         this.label = label;
+        this.anchorText = anchorText;
     }
 
     public int getStart() {
@@ -69,6 +76,15 @@ public final class TextAnnotation {
         return label;
     }
 
+    /** @return the rendered text this annotation was created over, used to re-anchor on re-render */
+    public String getAnchorText() {
+        return anchorText;
+    }
+
+    public TextAnnotation withColor(Color newColor) {
+        return new TextAnnotation(start, length, type, newColor, label, anchorText);
+    }
+
     @Override
     public boolean equals(Object o) {
         if (this == o) return true;
@@ -78,11 +94,12 @@ public final class TextAnnotation {
                 && length == that.length
                 && type == that.type
                 && Objects.equals(color, that.color)
-                && Objects.equals(label, that.label);
+                && Objects.equals(label, that.label)
+                && Objects.equals(anchorText, that.anchorText);
     }
 
     @Override
     public int hashCode() {
-        return Objects.hash(start, length, type, color, label);
+        return Objects.hash(start, length, type, color, label, anchorText);
     }
 }

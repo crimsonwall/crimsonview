@@ -17,6 +17,7 @@
  */
 package com.crimsonwall.crimsonview;
 
+import com.crimsonwall.crimsonview.api.ApiCrimsonView;
 import com.crimsonwall.crimsonview.db.AnnotationTable;
 import com.crimsonwall.crimsonview.redact.RedactConfig;
 import com.crimsonwall.crimsonview.ui.CrimsonViewPanel;
@@ -34,6 +35,9 @@ import org.parosproxy.paros.extension.AbstractPanel;
 import org.parosproxy.paros.extension.ExtensionAdaptor;
 import org.parosproxy.paros.extension.ExtensionHook;
 import org.parosproxy.paros.extension.SessionChangedListener;
+import org.parosproxy.paros.db.Database;
+import org.parosproxy.paros.db.DatabaseException;
+import org.parosproxy.paros.db.DatabaseUnsupportedException;
 import org.parosproxy.paros.model.Model;
 import org.parosproxy.paros.model.Session;
 import org.parosproxy.paros.network.HttpMessage;
@@ -60,26 +64,59 @@ public final class ExtensionCrimsonView extends ExtensionAdaptor {
     private volatile OptionsRedactPanel optionsPanel;
     private volatile RedactConfig redactConfig;
     private volatile AnnotationTable annotationTable;
+    private volatile long lastSessionId = -1;
 
     private static ImageIcon cachedIcon;
+
+    private final Object displayLock = new Object();
+    private HttpMessage pendingDisplayMessage;
+    private boolean pendingDisplayClear;
+    private boolean displayScheduled;
 
     private final DisplayedMessageChangedListener messageChangedListener =
             new DisplayedMessageChangedListener() {
                 @Override
                 public void messageChanged(Message oldMessage, Message newMessage) {
-                    if (newMessage instanceof HttpMessage) {
-                        HttpMessage msg = (HttpMessage) newMessage;
-                        SwingUtilities.invokeLater(
-                                () -> {
-                                    try {
-                                        getHttpPanel().displayMessage(msg);
-                                    } catch (Exception e) {
-                                        LOGGER.warn("Error displaying HTTP message", e);
-                                    }
-                                });
-                    }
+                    scheduleDisplay(newMessage instanceof HttpMessage ? (HttpMessage) newMessage : null);
                 }
             };
+
+    /**
+     * Coalesces rapid message-change events from both the request and response panels so only the
+     * latest message is rendered. A {@code null} message clears the display.
+     */
+    private void scheduleDisplay(HttpMessage message) {
+        synchronized (displayLock) {
+            pendingDisplayMessage = message;
+            pendingDisplayClear = (message == null);
+            if (displayScheduled) {
+                return;
+            }
+            displayScheduled = true;
+        }
+        SwingUtilities.invokeLater(
+                () -> {
+                    HttpMessage msg;
+                    boolean clear;
+                    synchronized (displayLock) {
+                        msg = pendingDisplayMessage;
+                        clear = pendingDisplayClear;
+                        pendingDisplayMessage = null;
+                        pendingDisplayClear = false;
+                        displayScheduled = false;
+                    }
+                    try {
+                        CrimsonViewPanel panel = getHttpPanel();
+                        if (clear || msg == null) {
+                            panel.clearDisplay();
+                        } else {
+                            panel.displayMessage(msg);
+                        }
+                    } catch (Exception e) {
+                        LOGGER.warn("Error displaying HTTP message", e);
+                    }
+                });
+    }
 
     public ExtensionCrimsonView() {
         super(NAME);
@@ -89,6 +126,9 @@ public final class ExtensionCrimsonView extends ExtensionAdaptor {
     @Override
     public void hook(ExtensionHook extensionHook) {
         super.hook(extensionHook);
+
+        // API surface for scripted report evidence (CrimsonView render)
+        extensionHook.addApiImplementor(new ApiCrimsonView(this));
 
         getRedactConfig().load();
 
@@ -119,6 +159,10 @@ public final class ExtensionCrimsonView extends ExtensionAdaptor {
         extensionHook.addSessionListener(new SessionChangedListener() {
             @Override
             public void sessionChanged(Session session) {
+                // ZAP also calls this after a save. The session is then the same one.
+                if (isSameSession(session)) {
+                    return;
+                }
                 // New session loaded — clear in-memory stores and display panes
                 CrimsonViewPanel panel = httpPanel;
                 if (panel != null) {
@@ -129,6 +173,7 @@ public final class ExtensionCrimsonView extends ExtensionAdaptor {
 
             @Override
             public void sessionAboutToChange(Session session) {
+                rememberSession(Model.getSingleton().getSession());
                 // Session is about to close — flush current in-memory stores to DB
                 if (getRedactConfig().isPersistentAnnotations()) {
                     CrimsonViewPanel panel = httpPanel;
@@ -157,6 +202,32 @@ public final class ExtensionCrimsonView extends ExtensionAdaptor {
         LOGGER.info("CrimsonView extension hooked successfully");
     }
 
+    /** Stores the id of the current session. */
+    void rememberSession(Session session) {
+        if (session != null) {
+            lastSessionId = session.getSessionId();
+        }
+    }
+
+    /** Returns true when the session is the one that was last stored. */
+    boolean isSameSession(Session session) {
+        boolean same = session != null && session.getSessionId() == lastSessionId;
+        rememberSession(session);
+        if (session == null) {
+            lastSessionId = -1;
+        }
+        return same;
+    }
+
+    /** Connects the annotation table. The listener alone does not see the open database. */
+    @Override
+    public void databaseOpen(Database db) throws DatabaseException, DatabaseUnsupportedException {
+        AnnotationTable table = annotationTable;
+        if (table != null) {
+            table.databaseOpen(db.getDatabaseServer());
+        }
+    }
+
     @Override
     public boolean canUnload() {
         return true;
@@ -165,14 +236,24 @@ public final class ExtensionCrimsonView extends ExtensionAdaptor {
     @Override
     public void unload() {
         super.unload();
-        if (annotationTable != null) {
+        CrimsonViewPanel panel = httpPanel;
+        AnnotationTable table = annotationTable;
+        if (panel != null && table != null && redactConfig != null
+                && redactConfig.isPersistentAnnotations()) {
             try {
-                Model.getSingleton().getDb().removeDatabaseListener(annotationTable);
+                panel.flushAnnotationsToDb(table);
+            } catch (Exception e) {
+                LOGGER.warn("Failed to flush annotations before unload", e);
+            }
+        }
+        if (table != null) {
+            try {
+                Model.getSingleton().getDb().removeDatabaseListener(table);
             } catch (Exception ignored) {
             }
         }
-        if (httpPanel != null) {
-            httpPanel.cleanup();
+        if (panel != null) {
+            panel.cleanup();
         }
         httpPanel = null;
         optionsPanel = null;
@@ -208,6 +289,11 @@ public final class ExtensionCrimsonView extends ExtensionAdaptor {
         if (httpPanel == null) {
             httpPanel = new CrimsonViewPanel(this);
         }
+        return httpPanel;
+    }
+
+    /** Returns the already-created panel, or {@code null}. */
+    public CrimsonViewPanel getExistingHttpPanel() {
         return httpPanel;
     }
 

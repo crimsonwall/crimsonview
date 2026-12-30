@@ -64,8 +64,29 @@ public class RedactStorage {
         try {
             return readEntriesFromConfig(new ZapXmlConfiguration(configFile));
         } catch (ConfigurationException e) {
-            LOGGER.warn("Failed to load redact rules from {}", configFile.getAbsolutePath(), e);
+            LOGGER.warn(
+                    "Failed to load redact rules from {}. A copy is kept with the suffix .bad",
+                    configFile.getAbsolutePath(),
+                    e);
+            keepBadFile();
             return new ArrayList<>();
+        }
+    }
+
+    /** Returns true when the rules file exists. */
+    boolean exists() {
+        return configFile.exists();
+    }
+
+    /** Copies a rules file that cannot be read, so that the user can repair it. */
+    private void keepBadFile() {
+        try {
+            java.nio.file.Files.copy(
+                    configFile.toPath(),
+                    configFile.toPath().resolveSibling(configFile.getName() + ".bad"),
+                    java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+        } catch (java.io.IOException e) {
+            LOGGER.warn("Cannot copy the bad rules file", e);
         }
     }
 
@@ -74,14 +95,17 @@ public class RedactStorage {
      *
      * @param entries the rules to persist
      */
-    public void save(List<RedactEntry> entries) {
+    public synchronized void save(List<RedactEntry> entries) {
         try {
-            configFile.getParentFile().mkdirs();
+            File dir = configFile.getParentFile();
+            if (dir != null) {
+                dir.mkdirs();
+            }
             ZapXmlConfiguration config = new ZapXmlConfiguration();
             config.setRootElementName("redact-rules");
             writeEntriesToConfig(entries, config);
-            config.save(configFile);
-        } catch (ConfigurationException e) {
+            writeAtomically(config, configFile);
+        } catch (ConfigurationException | java.io.IOException e) {
             LOGGER.error("Failed to save redact rules to {}", configFile.getAbsolutePath(), e);
         }
     }
@@ -98,18 +122,75 @@ public class RedactStorage {
         ZapXmlConfiguration config = new ZapXmlConfiguration();
         config.setRootElementName("redact-rules");
         writeEntriesToConfig(entries, config);
-        config.save(file);
+        try {
+            writeAtomically(config, file);
+        } catch (java.io.IOException e) {
+            throw new ConfigurationException(e);
+        }
     }
+
+    private static void writeAtomically(ZapXmlConfiguration config, File file)
+            throws ConfigurationException, java.io.IOException {
+        File dir = file.getAbsoluteFile().getParentFile();
+        if (dir != null) {
+            dir.mkdirs();
+        }
+        File tmp = File.createTempFile(file.getName(), ".tmp", dir);
+        try {
+            config.save(tmp);
+            try {
+                java.nio.file.Files.move(
+                        tmp.toPath(),
+                        file.toPath(),
+                        java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                        java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+            } catch (java.nio.file.AtomicMoveNotSupportedException e) {
+                java.nio.file.Files.move(
+                        tmp.toPath(), file.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            }
+        } finally {
+            if (tmp.exists()) {
+                tmp.delete();
+            }
+        }
+    }
+
+    private static final long MAX_IMPORT_FILE_BYTES = 5L * 1024 * 1024;
+    private static final int MAX_IMPORT_RULES = 200;
 
     /**
      * Loads redaction rules from an arbitrary file, using the same XML format as {@link #load()}.
+     * Rejects oversized files and DTD/entity declarations before parsing.
      *
      * @param file the source file
      * @return list of loaded {@link RedactEntry} objects
      * @throws ConfigurationException if the file cannot be read or parsed
      */
     public static List<RedactEntry> loadFromFile(File file) throws ConfigurationException {
-        return readEntriesFromConfig(new ZapXmlConfiguration(file));
+        if (!file.isFile()) {
+            throw new ConfigurationException("File does not exist: " + file);
+        }
+        if (file.length() > MAX_IMPORT_FILE_BYTES) {
+            throw new ConfigurationException("File is too large (max 5 MB)");
+        }
+        try {
+            String preview =
+                    new String(
+                            java.nio.file.Files.readAllBytes(file.toPath()),
+                            java.nio.charset.StandardCharsets.UTF_8);
+            String upper = preview.toUpperCase(java.util.Locale.ROOT);
+            if (upper.contains("<!DOCTYPE") || upper.contains("<!ENTITY")) {
+                throw new ConfigurationException("DTD/ENTITY declarations are not allowed");
+            }
+            List<RedactEntry> entries = readEntriesFromConfig(new ZapXmlConfiguration(file));
+            if (entries.size() > MAX_IMPORT_RULES) {
+                throw new ConfigurationException(
+                        "Too many rules (" + entries.size() + ", max " + MAX_IMPORT_RULES + ")");
+            }
+            return entries;
+        } catch (java.io.IOException e) {
+            throw new ConfigurationException(e);
+        }
     }
 
     /**
@@ -145,6 +226,45 @@ public class RedactStorage {
         return entries;
     }
 
+    // Default patterns of earlier releases. They miss common secrets.
+    private static final java.util.Map<String, String> OLD_DEFAULTS =
+            java.util.Map.of(
+                    "Authorization Header", "(?i)(Authorization\\s*:\\s*)(Basic|Bearer|Digest|Negotiate|NTLM)\\s+\\S+",
+                    "Proxy-Authorization Header", "(?i)(Proxy-Authorization\\s*:\\s*)(Basic|Bearer|Digest|Negotiate|NTLM)\\s+\\S+",
+                    "JWT Token", "ey[A-Za-z0-9_-]{10,}\\.ey[A-Za-z0-9/\\\\_-]{10,}\\.[A-Za-z0-9/\\\\_-]*",
+                    "Generic Secret Assignment", "(?i)((?:\"?\\b(?:password|secret|apikey|api_key|refresh_token|access_token|token|auth)\\b\"?\\s*[=:]\\s*)['\"]?)[A-Za-z0-9_\\-./+=]{8,}",
+                    "Access Token in URL", "(?i)((?:access_token|api_key)\\s*[=:]\\s*['\"]?)[A-Za-z0-9_\\-./+=]{8,}");
+
+    /**
+     * Replaces old default patterns with the current ones. A rule that the user changed stays.
+     * New default rules are added only when an old default rule was found.
+     *
+     * @param entries the stored rules; this method changes the list
+     * @return true when a rule changed
+     */
+    static boolean upgradeDefaults(List<RedactEntry> entries) {
+        List<RedactEntry> current = createDefaults();
+        boolean changed = false;
+        for (RedactEntry entry : entries) {
+            String old = OLD_DEFAULTS.get(entry.getName());
+            if (old == null || !old.equals(entry.getPattern())) {
+                continue;
+            }
+            for (RedactEntry replacement : current) {
+                if (replacement.getName().equals(entry.getName())) {
+                    entry.setPattern(replacement.getPattern());
+                    changed = true;
+                }
+            }
+        }
+        if (changed) {
+            java.util.Set<String> names = new java.util.HashSet<>();
+            entries.forEach(e -> names.add(e.getName()));
+            current.stream().filter(e -> !names.contains(e.getName())).forEach(entries::add);
+        }
+        return changed;
+    }
+
     /**
      * Creates a default set of redaction rules covering common credential and token patterns.
      *
@@ -160,7 +280,7 @@ public class RedactStorage {
         defaults.add(
                 new RedactEntry(
                         "Authorization Header",
-                        "(?i)(Authorization\\s*:\\s*)(Basic|Bearer|Digest|Negotiate|NTLM)\\s+\\S+",
+                        "(?i)(Authorization[ \\t]*:[ \\t]*)((?:Basic|Bearer|Digest|Negotiate|NTLM|Token|ApiKey|Api-Key|Key|OAuth|Hawk|Splunk|SharedKey|AWS4-HMAC-SHA256|AWS)[ \\t]+)?[^\\r\\n]+",
                         true));
         defaults.add(
                 new RedactEntry(
@@ -173,12 +293,12 @@ public class RedactStorage {
         defaults.add(
                 new RedactEntry(
                         "WWW-Authenticate Header",
-                        "(?i)(WWW-Authenticate\\s*:\\s*\\S+\\s+realm=\\S+,?\\s*(?:,?\\s*[a-z][-a-z]*=\\S+)*)",
+                        "(?i)(WWW-Authenticate\\s*:\\s*)(\\S+\\s+realm=)\\S+(?:,?\\s*[a-z][-a-z]*=\\S+)*",
                         true));
         defaults.add(
                 new RedactEntry(
                         "Proxy-Authorization Header",
-                        "(?i)(Proxy-Authorization\\s*:\\s*)(Basic|Bearer|Digest|Negotiate|NTLM)\\s+\\S+",
+                        "(?i)(Proxy-Authorization[ \\t]*:[ \\t]*)((?:Basic|Bearer|Digest|Negotiate|NTLM|Token|ApiKey|Api-Key|Key|OAuth|Hawk|Splunk|SharedKey|AWS4-HMAC-SHA256|AWS)[ \\t]+)?[^\\r\\n]+",
                         true));
         defaults.add(
                 new RedactEntry(
@@ -186,17 +306,17 @@ public class RedactStorage {
         defaults.add(
                 new RedactEntry(
                         "Bearer Token",
-                        "(?i)Bearer\\s+[A-Za-z0-9\\-._~+/]+=*",
+                        "(?i)(Bearer\\s+)[A-Za-z0-9\\-._~+/]+=*",
                         true));
         defaults.add(
                 new RedactEntry(
                         "Basic Auth Credentials",
-                        "(?i)Basic\\s+[A-Za-z0-9+/]+=*",
+                        "(?i)(Basic\\s+)[A-Za-z0-9+/]+=*",
                         true));
         defaults.add(
                 new RedactEntry(
                         "JWT Token",
-                        "ey[A-Za-z0-9]{17,}\\.ey[A-Za-z0-9/\\\\_-]{17,}\\.[A-Za-z0-9/\\\\_-]{10,}",
+                        "ey[A-Za-z0-9_-]{10,}+\\.ey[A-Za-z0-9/\\\\_-]{10,}+\\.[A-Za-z0-9/\\\\_-]*+",
                         true));
         defaults.add(
                 new RedactEntry(
@@ -206,12 +326,16 @@ public class RedactStorage {
         defaults.add(
                 new RedactEntry(
                         "AWS Secret Key",
-                        "(?i)aws_secret_access_key\\s*[=:]\\s*[A-Za-z0-9/+=]{40}",
+                        "(?i)(aws_secret_access_key\\s*[=:]\\s*)[A-Za-z0-9/+=]{40}",
                         true));
         defaults.add(new RedactEntry("GCP API Key", "AIza[\\w-]{35}", true));
-        defaults.add(new RedactEntry("GitHub PAT", "ghp_[0-9a-zA-Z]{36}", true));
+        defaults.add(
+                new RedactEntry(
+                        "GitHub PAT",
+                        "(?:ghp_[0-9a-zA-Z]{36}|github_pat_[0-9a-zA-Z_]{20,}|gh[ousr]_[0-9a-zA-Z]{36})",
+                        true));
         defaults.add(new RedactEntry("GitLab PAT", "glpat-[0-9a-zA-Z\\-]{20}", true));
-        defaults.add(new RedactEntry("Slack Token", "xox[bpers]-[0-9a-zA-Z-]+", true));
+        defaults.add(new RedactEntry("Slack Token", "xox[bpars]-[0-9a-zA-Z-]+", true));
         defaults.add(
                 new RedactEntry(
                         "Stripe Secret Key",
@@ -225,17 +349,17 @@ public class RedactStorage {
         defaults.add(
                 new RedactEntry(
                         "Generic Secret Assignment",
-                        "(?i)(?:password|secret|apikey|api_key|token|refresh_token|access_token|auth)\\s*[=:]\\s*['\"]?[A-Za-z0-9_\\-]{16,}['\"]?",
+                        "(?i)((?<![\\w.-])[\\w.-]{0,64}?(?:password|passwd|pwd|secret|token|session|api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?key|auth[_-]?key|credential|(?<![a-z])auth(?![a-z]))[\\w.-]{0,64}+[\"']?[ \\t]*[=:][ \\t]*)(?![\\s\"'{\\[])[^\\s\"'&;<]{3,}[^\\s\"'&;<,}\\]]",
                         true));
         defaults.add(
                 new RedactEntry(
                         "Access Token in URL",
-                        "(?i)(?:access_token|api_key)\\s*[=:]\\s*['\"]?[A-Za-z0-9_\\-]{8,}['\"]?",
+                        "(?i)((?:access_token|api_key)\\s*[=:]\\s*['\"]?)[^&#\\s\"']{8,}",
                         true));
         defaults.add(
                 new RedactEntry(
                         "Azure SAS Token",
-                        "(?i)(?:sv|st|se|sr|sp|sig)=[A-Za-z0-9%\\-=_&.]+",
+                        "(?i)\\b((?:sv|st|se|sr|sp|sig)=)[A-Za-z0-9%\\-_.]+",
                         true));
         defaults.add(
                 new RedactEntry(
@@ -271,6 +395,36 @@ public class RedactStorage {
                 new RedactEntry(
                         "Google API OAuth Token",
                         "ya29\\.[0-9A-Za-z\\-_]+",
+                        true));
+        defaults.add(
+                new RedactEntry(
+                        "Quoted Secret Assignment",
+                        "(?i)((?<![\\w.-])[\\w.-]{0,64}?(?:password|passwd|pwd|secret|token|session|api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?key|auth[_-]?key|credential|(?<![a-z])auth(?![a-z]))[\\w.-]{0,64}+[\"']?[ \\t]*[=:][ \\t]*[\"'])(?:(?<=\")(?=[^\"\\r\\n])[^\"\\\\\\r\\n]*+(?:\\\\.[^\"\\\\\\r\\n]*+)*+|(?<=')(?=[^'\\r\\n])[^'\\\\\\r\\n]*+(?:\\\\.[^'\\\\\\r\\n]*+)*+)",
+                        true));
+        defaults.add(
+                new RedactEntry(
+                        "JSON Authorization Value",
+                        "(?i)(\"(?:proxy-)?authorization\"\\s*:\\s*\")[^\"\\r\\n]+",
+                        true));
+        defaults.add(
+                new RedactEntry(
+                        "XML Secret Element",
+                        "(?i)(<[\\w.:-]{0,40}?(?:password|passwd|pwd|secret|token|apikey|api_key|sessionid)[\\w.-]{0,40}+(?:\\s[^<>]{0,200})?>(?:<!\\[CDATA\\[)?)(?=\\s*+[^\\s<])[^<]+",
+                        true));
+        defaults.add(
+                new RedactEntry(
+                        "Multipart Secret Part",
+                        "(?i)(Content-Disposition:[^\\r\\n]{0,200}?name=\"[^\"\\r\\n]{0,60}?(?:password|passwd|pwd|secret|token|api_?key|session)[^\\r\\n]{0,200}+(?:\\r?\\n[^\\r\\n]{1,200}+){0,4}?\\r?\\n\\r?\\n)[^\\r\\n]+",
+                        true));
+        defaults.add(
+                new RedactEntry(
+                        "URL User Info",
+                        "(?i)((?<![a-z0-9+.-])[a-z][a-z0-9+.-]{0,20}://)[^/\\s:@\"'<>]{0,200}:[^/\\s@\"'<>]{1,200}(?=@)",
+                        true));
+        defaults.add(
+                new RedactEntry(
+                        "Secret URL Parameter",
+                        "(?im)((?:[?&]|^)(?:[\\w-]{0,30}?(?:signature|token|secret|password)|code|sig|key|pwd|passwd|apikey|api_key|sessionid)=)[^&#\\s\"']+",
                         true));
         return defaults;
     }

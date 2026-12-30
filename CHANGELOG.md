@@ -5,6 +5,53 @@ All notable changes to CrimsonView will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.6] - 2026-12-30
+
+### Fixed
+- A redaction rule that cannot finish now withholds the text instead of showing the secret.
+- The screenshot caption uses the redacted request line. Status reason phrases are redacted.
+- Default rules cover more secret names, symbols, XML, multipart, URL user info and any
+  Authorization scheme. Unchanged old default rules are upgraded.
+- Screenshot redaction is on by default for new installs and applies to "Copy current view".
+- Manual redaction covers every copy of the selected text. It withholds the pane when the text
+  cannot be found.
+- A 0x01 byte in a body no longer freezes ZAP.
+- "Copy as HTML" and annotated Markdown no longer mark all text as highlighted.
+- "Persist Session" keeps annotations and manual redactions. The annotation table connects.
+- Cut screenshots and cut HTML bodies show a note. XML with redactions is formatted.
+- Large JSON renders without highlighting. The API render works without a display and loads
+  stored redactions.
+- A rules file that cannot be read is kept. cURL exports use `-g`. The API does not overwrite a
+  named output file.
+
+### Added
+- ZAP API surface for scripted report evidence: `GET /JSON/crimsonview/action/renderScreenshot/` renders a history message (with the configured redaction and light/dark theme settings) to a PNG file without touching the GUI (`historyId` required, optional absolute `outputFile`; defaults to `<zap home>/crimsonhttp/screenshots/<id>.png`), plus a `lastRendered` view. Panel gains the off-screen `renderMessageScreenshotToFile` entry point.
+- JWT decoder now annotates the `exp` claim with the token's remaining validity in brackets (e.g. `7d 2h 15m`), or how long ago it expired
+
+## [1.0.5] - 2026-12-29
+
+### Fixed
+- Redaction now covers the full displayed body (removed the 100,000-character redaction cap that left the remainder unredacted)
+- Manual redactions and annotations are included consistently in Markdown, HTML, cURL, screenshot, and API exports; request URIs are redacted in cURL/Markdown
+- JSON and XML redaction rendering no longer leaves sentinel artefacts/control characters; capture-group prefixes are preserved
+- Regex matching is deadline-protected and no longer blocks or wedges a single-thread executor
+- Persistent annotations are written through on change, deleted on reset, and no longer wiped on re-render
+- Layout orientation toggle works correctly and stops old divider timers
+- Default pencil/highlight colours are opaque; screenshot font size setting is honoured
+- Annotation/redaction anchors are validated and re-anchored after re-render
+- API endpoint creates output directories, validates parameters, returns structured JSON responses, and runs Swing work on the EDT
+- Screenshot layout/size fixes for vertical optimize-space, small max widths, truncated panes, caption overflow, and clipping notice
+- Word-wrap editor kit fixed and applied on startup; zoom/wrap/theme settings persist immediately
+- Copy-as-HTML now exposes an HTML clipboard flavour; search uses highlighter overlays and is not exported as annotations
+
+### Added
+- Redesigned toolbar with grouped controls, Select mode, undo/redo, theme toggle, Find toggle, zoom readout, and Export menu
+- Find bar moved to content header with match counter, regex option, current-match highlight, Esc close, and search across both panes
+- Options dialog split into tabs with validation, spinners, monospace/filterable rules table, rule edit dialog, enable/disable all, reset defaults, import summary, and timeout-safe tester
+- Callout number badges rendered in viewer/screenshots/HTML; annotation/redaction anchoring with session persistence of labels/anchors
+- Per-pane header metadata (method/URI, status/size), overwrite confirmation for screenshots, and help/about options tab
+- Automated tests for redaction, rendering, anchoring, regex timeouts, and decoders
+
 ## [1.0.4-beta] - 2026-05-30
 
 ### Added
@@ -90,3 +137,4 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 [1.0.2-beta]: https://github.com/crimsonwall/crimsonview/releases/tag/v1.0.2-beta
 [1.0.3-beta]: https://github.com/crimsonwall/crimsonview/releases/tag/v1.0.3-beta
 [1.0.4-beta]: https://github.com/crimsonwall/crimsonview/releases/tag/v1.0.4-beta
+[1.0.5]: https://github.com/crimsonwall/crimsonview/releases/tag/v1.0.5

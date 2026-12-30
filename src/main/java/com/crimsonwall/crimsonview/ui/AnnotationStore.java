@@ -18,10 +18,12 @@
 package com.crimsonwall.crimsonview.ui;
 
 import com.crimsonwall.crimsonview.db.AnnotationTable;
+import java.awt.Color;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -29,15 +31,17 @@ import java.util.Set;
 import javax.swing.text.SimpleAttributeSet;
 import javax.swing.text.StyleConstants;
 import javax.swing.text.StyledDocument;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
 
 /**
- * In-memory store for user annotations (underlines and highlights), keyed by history ID and pane.
- *
- * <p>Annotations are not persisted to disk. The store is bounded to prevent unbounded memory growth.
+ * Thread-safe in-memory store for user annotations (underlines, highlights, and callouts), keyed by
+ * history ID and pane. Reads return immutable snapshots and the store is bounded with LRU eviction.
  */
 public final class AnnotationStore {
 
-    private static final int MAX_STORED_MESSAGES = 500;
+    private static final Logger LOGGER = LogManager.getLogger(AnnotationStore.class);
+    private static final int MAX_STORED_PANES = 500;
 
     private static final class PaneKey {
         final int historyId;
@@ -62,33 +66,45 @@ public final class AnnotationStore {
         }
     }
 
-    private final Map<PaneKey, List<TextAnnotation>> store = new HashMap<>();
-    private final List<PaneKey> insertionOrder = new ArrayList<>();
+    private final Map<PaneKey, List<TextAnnotation>> store =
+            new LinkedHashMap<PaneKey, List<TextAnnotation>>(16, 0.75f, true) {
+                private static final long serialVersionUID = 1L;
+
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<PaneKey, List<TextAnnotation>> eldest) {
+                    return size() > MAX_STORED_PANES;
+                }
+            };
 
     public AnnotationStore() {}
 
-    public List<TextAnnotation> getAnnotations(int historyId, boolean isRequest) {
+    public synchronized List<TextAnnotation> getAnnotations(int historyId, boolean isRequest) {
         List<TextAnnotation> list = store.get(new PaneKey(historyId, isRequest));
-        return (list != null) ? Collections.unmodifiableList(list) : Collections.emptyList();
+        return (list != null) ? List.copyOf(list) : Collections.emptyList();
     }
 
-    public void addAnnotation(int historyId, boolean isRequest, TextAnnotation annotation) {
+    public synchronized void addAnnotation(
+            int historyId, boolean isRequest, TextAnnotation annotation) {
         PaneKey key = new PaneKey(historyId, isRequest);
-        List<TextAnnotation> list = store.computeIfAbsent(key, k -> new ArrayList<>());
-        list.add(annotation);
-        insertionOrder.add(key);
-        evictIfNeeded();
+        store.computeIfAbsent(key, k -> new ArrayList<>()).add(annotation);
     }
 
-    public void clearAnnotations(int historyId, boolean isRequest) {
+    public synchronized void setAnnotations(
+            int historyId, boolean isRequest, List<TextAnnotation> annotations) {
         PaneKey key = new PaneKey(historyId, isRequest);
-        store.remove(key);
-        insertionOrder.remove(key);
+        if (annotations == null || annotations.isEmpty()) {
+            store.remove(key);
+        } else {
+            store.put(key, new ArrayList<>(annotations));
+        }
     }
 
-    public void clearAll() {
+    public synchronized void clearAnnotations(int historyId, boolean isRequest) {
+        store.remove(new PaneKey(historyId, isRequest));
+    }
+
+    public synchronized void clearAll() {
         store.clear();
-        insertionOrder.clear();
     }
 
     /**
@@ -96,7 +112,7 @@ public final class AnnotationStore {
      *
      * @return set of history IDs
      */
-    public Set<Integer> getHistoryIds() {
+    public synchronized Set<Integer> getHistoryIds() {
         Set<Integer> ids = new HashSet<>();
         for (PaneKey key : store.keySet()) {
             ids.add(key.historyId);
@@ -105,22 +121,65 @@ public final class AnnotationStore {
     }
 
     /**
-     * Flushes all in-memory annotations to the session database (insert-only).
-     * The caller is responsible for deleting existing rows before calling this method.
-     *
-     * @param table the annotation database table
+     * Flushes all in-memory annotations to the session database (insert-only). The caller is
+     * responsible for deleting existing rows before calling this method.
      */
-    public void flushToDb(AnnotationTable table) {
+    public synchronized void flushToDb(AnnotationTable table) {
         if (table == null) {
             return;
         }
         for (Map.Entry<PaneKey, List<TextAnnotation>> entry : store.entrySet()) {
             PaneKey key = entry.getKey();
             for (TextAnnotation ann : entry.getValue()) {
-                table.insert(key.historyId, key.isRequest,
-                        ann.getType().name(), ann.getStart(), ann.getLength(),
-                        ann.getColor().getRGB(), null);
+                table.insert(
+                        key.historyId,
+                        key.isRequest,
+                        ann.getType().name(),
+                        ann.getStart(),
+                        ann.getLength(),
+                        ann.getColor().getRGB(),
+                        ann.getLabel(),
+                        ann.getAnchorText());
             }
+        }
+    }
+
+    /**
+     * Resolves the start position of an annotation/highlight in the given document. If anchor text
+     * is present and no longer matches at the recorded offset (e.g. because redaction changed the
+     * rendered text), the nearest occurrence of the anchor text is used. Returns {@code -1} when
+     * the span cannot be located.
+     */
+    public static int resolvePosition(
+            StyledDocument doc, int start, int length, String anchorText) {
+        if (doc == null || start < 0 || length <= 0) {
+            return -1;
+        }
+        int docLen = doc.getLength();
+        if (anchorText == null || anchorText.isEmpty()) {
+            return start < docLen ? start : -1;
+        }
+        try {
+            if (start + length <= docLen
+                    && doc.getText(start, length).equals(anchorText)) {
+                return start;
+            }
+            String full = doc.getText(0, docLen);
+            int best = -1;
+            int bestDistance = Integer.MAX_VALUE;
+            int pos = 0;
+            while ((pos = full.indexOf(anchorText, pos)) != -1) {
+                int distance = Math.abs(pos - start);
+                if (distance < bestDistance) {
+                    bestDistance = distance;
+                    best = pos;
+                }
+                pos += Math.max(1, anchorText.length());
+            }
+            return best;
+        } catch (Exception e) {
+            LOGGER.debug("Failed to resolve annotation anchor", e);
+            return -1;
         }
     }
 
@@ -132,8 +191,15 @@ public final class AnnotationStore {
         if (doc == null || annotations == null || annotations.isEmpty()) {
             return;
         }
+        int docLen = doc.getLength();
         for (TextAnnotation ann : annotations) {
-            if (ann.getStart() < 0 || ann.getLength() <= 0) {
+            int resolved =
+                    resolvePosition(doc, ann.getStart(), ann.getLength(), ann.getAnchorText());
+            if (resolved < 0) {
+                continue;
+            }
+            int len = Math.min(ann.getLength(), docLen - resolved);
+            if (len <= 0) {
                 continue;
             }
             SimpleAttributeSet attr = new SimpleAttributeSet();
@@ -147,17 +213,10 @@ public final class AnnotationStore {
                 StyleConstants.setBackground(attr, ann.getColor());
             }
             try {
-                doc.setCharacterAttributes(ann.getStart(), ann.getLength(), attr, false);
+                doc.setCharacterAttributes(resolved, len, attr, false);
             } catch (Exception ignored) {
                 // Skip out-of-range annotations (e.g. truncated bodies)
             }
-        }
-    }
-
-    private void evictIfNeeded() {
-        while (store.size() > MAX_STORED_MESSAGES && !insertionOrder.isEmpty()) {
-            PaneKey oldest = insertionOrder.remove(0);
-            store.remove(oldest);
         }
     }
 }

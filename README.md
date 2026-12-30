@@ -2,7 +2,7 @@
 
 **Document-ready screenshots for penetration testers, without the pain.**
 
-![CrimsonView](https://img.shields.io/badge/version-1.0.4--beta-red)
+![CrimsonView](https://img.shields.io/badge/version-1.0.5--beta-red)
 ![ZAP](https://img.shields.io/badge/ZAP-2.17.0%2B-blue)
 ![License](https://img.shields.io/badge/license-Apache%202.0-green)
 
@@ -67,36 +67,35 @@ Minified JSON responses and unformatted XML present challenges during analysis. 
 
 ### Automatic Redaction for Document-Ready Screenshots
 
-CrimsonView includes 18 built-in redaction rules that detect and mask sensitive data patterns in real-time:
+CrimsonView includes 34 built-in redaction rules that detect and mask sensitive data patterns in real-time:
 
-- Authorization headers (Bearer, Basic, Digest, Negotiate, NTLM)
+- Authorization headers with any scheme
 - Cookie and Set-Cookie headers
 - JWT tokens
 - AWS/GCP/GitHub/GitLab API keys
-- Generic password/secret assignments
+- Password, secret, token and session values in headers, JSON, XML, forms, multipart parts and URLs
 
-Redaction is applied automatically when capturing screenshots, so your evidence is ready for client reports without manual editing. Toggle redaction on/off and add custom regex patterns through the configuration interface.
+Screenshot redaction is on by default and applies when capturing screenshots and copying the current view, so your evidence is ready for client reports without manual editing. Toggle redaction on/off and add custom regex patterns through the configuration interface. If a rule cannot finish in time, the text is withheld.
 
 ### Annotations
 
 Mark up request and response text directly in the viewer:
 
-- **Pencil mode**: Underline and color selected text for emphasis
-- **Highlighter mode**: Apply background highlighting to selected text
-- **Color picker**: Choose any annotation color via the toolbar
-- **Persistent color**: Selected annotation color is saved across sessions
-- **Reset**: Clear all annotations for the current message with one click
+- **Select / Pencil / Highlight / Callout modes**: Grouped toolbar tools with cursor feedback and active-state highlighting; callouts render numbered badges
+- **Color picker**: Choose any annotation color via the toolbar; selected color is saved across sessions
+- **Undo/redo**: Undo or redo annotations and manual redactions (Ctrl+Z / Ctrl+Shift+Z)
+- **Reset**: Clear all annotations and manual redactions for the current message with confirmation
 
 Annotations are stored in-memory per message and automatically restored when navigating back to a previously annotated message.
 
 ### Export Capabilities
 
 #### cURL Export
-Requests can be exported as cURL commands for issue reproduction.
+Requests can be exported as cURL commands with automatic and manual redaction applied (including request URI secrets).
 
 #### Screenshot Capture (Document-Ready Export)
 - Single-pane or dual-pane capture options
-- **Copy current view**: Captures exactly what is visible in both panes (including scroll position) using screenshot rendering settings
+- **Copy current view**: Captures what is currently visible in both panes (including scroll position and the live theme) as an image
 - **Light mode for professional reports**: Export screenshots in a clean light theme that looks great in client documentation
 - Clipboard or file export
 - **Automatic redaction for screenshots**: Independent toggle ensures your exports are safe for client delivery
@@ -110,8 +109,10 @@ Annotations are included in all export paths: screenshots, copy current view, an
 
 - **Layout modes**: Horizontal (side-by-side) or vertical (stacked) arrangement
 - **Resizable divider**: Adjustable split position
-- **Persistent preferences**: Layout, divider position, and annotation color saved across sessions
-- **Dark theme**: Consistent dark UI with styled toolbar and status bar
+- **Persistent preferences**: Layout, divider position, font size, word wrap, theme, and annotation color saved across sessions
+- **Find bar**: Incremental search across both panes with match counter, regex/case options, current-match highlight, and Esc to close
+- **Responsive toolbar**: Wraps into two rows on narrow panels; status bar shows persistent request metadata and transient action feedback
+- **Theme-aware UI**: Dark/light viewer theme with toolbar toggle, grouped tools, status metadata, and searchable Find bar
 
 ### Integration
 
@@ -144,7 +145,7 @@ cd crimsonview
 ./gradlew build
 ```
 
-The output file `crimsonview-release-1.0.4.zap` is located in `build/zapAddOn/bin/`.
+The output file `crimsonview-beta-1.0.5.zap` is located in `build/zapAddOn/bin/`.
 
 ### Additional Build Options
 
@@ -163,7 +164,7 @@ The output file `crimsonview-release-1.0.4.zap` is located in `build/zapAddOn/bi
 Access via **Tools → Options → CrimsonView → Redaction**:
 
 - Global redaction enable/disable
-- Replacement text customization (default: `**REDACTED**`)
+- Replacement text customization (default: `[redacted]`)
 - Individual rule toggle
 - Custom regex pattern addition
 
@@ -201,8 +202,8 @@ Cookie: session=abc123def456; user_id=12345
 
 With redaction enabled:
 ```
-Authorization: Bearer **REDACTED**
-Cookie: session=**REDACTED**
+Authorization: Bearer [redacted]
+Cookie: session=[redacted]
 ```
 
 ### 2. Markdown Export

@@ -18,6 +18,7 @@
 package com.crimsonwall.crimsonview.ui;
 
 import java.io.File;
+import java.io.IOException;
 import org.apache.commons.configuration.ConfigurationException;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -26,7 +27,7 @@ import org.zaproxy.zap.utils.ZapXmlConfiguration;
 
 /**
  * Persists the split-pane layout preferences (orientation and divider position) to
- * {@code ~/.zap/crimsonhttp/layout.xml} so they survive ZAP restarts.
+ * {@code <zap home>/crimsonhttp/layout.xml} so they survive ZAP restarts.
  */
 public final class LayoutPrefs {
 
@@ -51,7 +52,7 @@ public final class LayoutPrefs {
      * @return {@code true} for horizontal layout (side-by-side), {@code false} for vertical;
      *     defaults to {@code true} if not saved
      */
-    public static boolean loadHorizontal() {
+    public static synchronized boolean loadHorizontal() {
         if (!configFile.exists()) {
             return true;
         }
@@ -69,13 +70,14 @@ public final class LayoutPrefs {
      *
      * @return ratio in [0,1], or {@link #RATIO_UNSET} if not saved
      */
-    public static double loadDividerRatio() {
+    public static synchronized double loadDividerRatio() {
         if (!configFile.exists()) {
             return RATIO_UNSET;
         }
         try {
             ZapXmlConfiguration config = new ZapXmlConfiguration(configFile);
-            return config.getDouble(KEY_DIVIDER_RATIO, RATIO_UNSET);
+            double ratio = config.getDouble(KEY_DIVIDER_RATIO, RATIO_UNSET);
+            return (ratio > 0.0 && ratio < 1.0) ? ratio : RATIO_UNSET;
         } catch (ConfigurationException e) {
             LOGGER.warn("Failed to load layout prefs from {}", configFile.getAbsolutePath(), e);
             return RATIO_UNSET;
@@ -87,16 +89,10 @@ public final class LayoutPrefs {
      *
      * @param horizontal {@code true} for side-by-side, {@code false} for top/bottom
      */
-    public static void saveHorizontal(boolean horizontal) {
+    public static synchronized void saveHorizontal(boolean horizontal) {
         try {
-            configFile.getParentFile().mkdirs();
-            ZapXmlConfiguration config =
-                    configFile.exists()
-                            ? new ZapXmlConfiguration(configFile)
-                            : new ZapXmlConfiguration();
-            config.setProperty(KEY_HORIZONTAL, Boolean.valueOf(horizontal));
-            config.save(configFile);
-        } catch (ConfigurationException e) {
+            writeProperty(KEY_HORIZONTAL, Boolean.valueOf(horizontal));
+        } catch (ConfigurationException | IOException e) {
             LOGGER.error("Failed to save layout prefs to {}", configFile.getAbsolutePath(), e);
         }
     }
@@ -106,17 +102,44 @@ public final class LayoutPrefs {
      *
      * @param ratio the divider position as a fraction of the total panel dimension
      */
-    public static void saveDividerRatio(double ratio) {
+    public static synchronized void saveDividerRatio(double ratio) {
         try {
-            configFile.getParentFile().mkdirs();
-            ZapXmlConfiguration config =
-                    configFile.exists()
-                            ? new ZapXmlConfiguration(configFile)
-                            : new ZapXmlConfiguration();
-            config.setProperty(KEY_DIVIDER_RATIO, Double.valueOf(ratio));
-            config.save(configFile);
-        } catch (ConfigurationException e) {
+            writeProperty(KEY_DIVIDER_RATIO, Double.valueOf(ratio));
+        } catch (ConfigurationException | IOException e) {
             LOGGER.error("Failed to save layout prefs to {}", configFile.getAbsolutePath(), e);
+        }
+    }
+
+    private static void writeProperty(String key, Object value)
+            throws ConfigurationException, IOException {
+        File dir = configFile.getParentFile();
+        if (dir != null) {
+            dir.mkdirs();
+        }
+        ZapXmlConfiguration config =
+                configFile.exists()
+                        ? new ZapXmlConfiguration(configFile)
+                        : new ZapXmlConfiguration();
+        config.setProperty(key, value);
+        File tmp = File.createTempFile(configFile.getName(), ".tmp", dir);
+        try {
+            config.save(tmp);
+            try {
+                java.nio.file.Files.move(
+                        tmp.toPath(),
+                        configFile.toPath(),
+                        java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                        java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+            } catch (java.nio.file.AtomicMoveNotSupportedException e) {
+                java.nio.file.Files.move(
+                        tmp.toPath(),
+                        configFile.toPath(),
+                        java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            }
+        } finally {
+            if (tmp.exists()) {
+                tmp.delete();
+            }
         }
     }
 }

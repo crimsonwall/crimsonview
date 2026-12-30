@@ -57,8 +57,6 @@ public class HttpMessageRenderer {
     private static final int MAX_HEADERS = 200;
     private static final int MAX_HEADER_VALUE_LENGTH = 10000;
     private static final int MAX_URI_LENGTH = 10000;
-    private static final int MAX_INSERT_LENGTH = 100000;
-    private static final int MAX_REDACT_INPUT = 100000;
 
     /** Orange accent — HTTP method line, JSON numbers, XML attribute names. */
     protected final SimpleAttributeSet attrAccent = new SimpleAttributeSet();
@@ -70,6 +68,7 @@ public class HttpMessageRenderer {
     protected final SimpleAttributeSet attrStatus2xx = new SimpleAttributeSet();
     protected final SimpleAttributeSet attrStatus3xx = new SimpleAttributeSet();
     protected final SimpleAttributeSet attrStatus4xx = new SimpleAttributeSet();
+    protected final SimpleAttributeSet attrStatus5xx = new SimpleAttributeSet();
     protected final SimpleAttributeSet attrRedacted = new SimpleAttributeSet();
     protected final SimpleAttributeSet attrBoolNull = new SimpleAttributeSet();
     protected final SimpleAttributeSet attrOffset = new SimpleAttributeSet();
@@ -108,6 +107,7 @@ public class HttpMessageRenderer {
         initAttr(attrStatus2xx, COLOR_STRING);
         initAttr(attrStatus3xx, COLOR_NUMBER);
         initAttr(attrStatus4xx, COLOR_KEY);
+        initAttr(attrStatus5xx, new Color(232, 92, 92));
         initAttr(attrBoolNull, COLOR_BOOL_NULL);
         initAttr(attrOffset, COLOR_OFFSET);
         initAttr(attrRedacted, COLOR_REDACTED);
@@ -218,7 +218,7 @@ public class HttpMessageRenderer {
             if (reason != null && reason.length() > MAX_URI_LENGTH) {
                 appendText(doc, reason.substring(0, MAX_URI_LENGTH) + "...", attrPunct);
             } else {
-                appendText(doc, (reason != null) ? reason : "", attrPunct);
+                appendRedactedText(doc, (reason != null) ? reason : "", attrPunct);
             }
             appendText(doc, "\n", attrPunct);
 
@@ -268,43 +268,75 @@ public class HttpMessageRenderer {
             String value,
             SimpleAttributeSet nameAttr,
             SimpleAttributeSet valueAttr) {
-        appendText(doc, name, nameAttr);
-        appendText(doc, ": ", attrPunct);
-        if (!isRedactEnabled() || value == null || value.isEmpty()) {
-            appendText(doc, (value != null) ? value : "", valueAttr);
+        String safeName = (name != null) ? name : "";
+        String safeValue = (value != null) ? value : "";
+        boolean truncated = false;
+        if (safeValue.length() > MAX_HEADER_VALUE_LENGTH) {
+            safeValue = safeValue.substring(0, MAX_HEADER_VALUE_LENGTH);
+            truncated = true;
+        }
+        String fullLine = safeName + ": " + safeValue;
+        if (!isRedactEnabled() || safeValue.isEmpty()) {
+            appendText(doc, safeName, nameAttr);
+            appendText(doc, ": ", attrPunct);
+            appendText(doc, safeValue, valueAttr);
+            if (truncated) {
+                appendText(doc, "...", attrPunct);
+            }
             return;
         }
-        String fullLine = name + ": " + value;
-        RedactEntry matchedEntry = findMatchingEntry(fullLine);
-        if (matchedEntry != null) {
-            appendText(doc, redactConfig.getReplacementForEntry(matchedEntry), attrRedacted);
-        } else {
-            appendText(doc, value, valueAttr);
+        List<RedactionRange> merged =
+                RedactionRange.collectAndMerge(
+                        fullLine,
+                        redactConfig.getActiveEntries(),
+                        redactConfig,
+                        MAX_TOTAL_MATCHES);
+        int nameLen = safeName.length();
+        int pos = 0;
+        for (RedactionRange range : merged) {
+            appendStyledLineSegment(
+                    doc, fullLine, pos, range.start(), nameLen, nameAttr, valueAttr);
+            appendText(doc, range.replacement(), attrRedacted);
+            pos = range.end();
+        }
+        appendStyledLineSegment(doc, fullLine, pos, fullLine.length(), nameLen, nameAttr, valueAttr);
+        if (truncated) {
+            appendText(doc, "...", attrPunct);
         }
     }
 
-    /**
-     * Returns the first active redaction entry that matches the given text, or {@code null}.
-     */
-    private RedactEntry findMatchingEntry(String text) {
-        if (redactConfig == null || !redactConfig.isEnabled()) {
-            return null;
+    private void appendStyledLineSegment(
+            StyledDocument doc,
+            String line,
+            int from,
+            int to,
+            int nameLen,
+            SimpleAttributeSet nameAttr,
+            SimpleAttributeSet valueAttr) {
+        if (from >= to) {
+            return;
         }
-        List<RedactEntry> activeEntries = redactConfig.getActiveEntries();
-        for (RedactEntry entry : activeEntries) {
-            if (entry.matchesWithTimeout(text)) {
-                return entry;
-            }
+        int nameEnd = Math.min(to, nameLen);
+        if (from < nameEnd) {
+            appendText(doc, line.substring(from, nameEnd), nameAttr);
         }
-        return null;
+        int sepStart = Math.max(from, nameLen);
+        int sepEnd = Math.min(to, nameLen + 2);
+        if (sepStart < sepEnd) {
+            appendText(doc, line.substring(sepStart, sepEnd), attrPunct);
+        }
+        int valueStart = Math.max(from, nameLen + 2);
+        if (valueStart < to) {
+            appendText(doc, line.substring(valueStart, to), valueAttr);
+        }
     }
 
-    private static final int MAX_TOTAL_MATCHES = 1000;
+    private static final int MAX_TOTAL_MATCHES = 100_000;
 
     /**
      * Appends text to the document, replacing spans that match active redaction rules with the
      * per-entry or global replacement text in the redacted colour. Non-matching portions use
-     * {@code defaultAttr}.
+     * {@code defaultAttr}. Redaction covers the entire supplied text.
      *
      * @param doc the target document
      * @param text the text to append
@@ -322,13 +354,8 @@ public class HttpMessageRenderer {
             return;
         }
 
-        String input = text;
-        if (input.length() > MAX_REDACT_INPUT) {
-            input = input.substring(0, MAX_REDACT_INPUT);
-        }
-
         List<RedactionRange> merged =
-                RedactionRange.collectAndMerge(input, activeEntries, redactConfig, MAX_TOTAL_MATCHES);
+                RedactionRange.collectAndMerge(text, activeEntries, redactConfig, MAX_TOTAL_MATCHES);
 
         if (merged.isEmpty()) {
             appendText(doc, text, defaultAttr);
@@ -364,7 +391,13 @@ public class HttpMessageRenderer {
         if (statusCode >= 300 && statusCode < 400) {
             return attrStatus3xx;
         }
-        return attrStatus4xx;
+        if (statusCode >= 400 && statusCode < 500) {
+            return attrStatus4xx;
+        }
+        if (statusCode >= 500) {
+            return attrStatus5xx;
+        }
+        return attrPunct;
     }
 
     /** Removes all content from the given document. */
@@ -376,8 +409,7 @@ public class HttpMessageRenderer {
     }
 
     /**
-     * Appends text to the document with the given attribute set. Truncates to {@link
-     * #MAX_INSERT_LENGTH} characters if necessary.
+     * Appends text to the document with the given attribute set.
      *
      * @param doc the target document
      * @param text the text to append; {@code null} or empty strings are silently ignored
@@ -386,9 +418,6 @@ public class HttpMessageRenderer {
     public void appendText(StyledDocument doc, String text, SimpleAttributeSet attr) {
         if (text == null || text.isEmpty()) {
             return;
-        }
-        if (text.length() > MAX_INSERT_LENGTH) {
-            text = text.substring(0, MAX_INSERT_LENGTH) + "\n...[truncated]";
         }
         try {
             doc.insertString(doc.getLength(), text, attr);

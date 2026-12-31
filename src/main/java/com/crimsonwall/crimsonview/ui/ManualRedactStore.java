@@ -46,6 +46,8 @@ public final class ManualRedactStore {
 
     private static final Logger LOGGER = LogManager.getLogger(ManualRedactStore.class);
     private static final int MAX_STORED_PANES = 500;
+    // The most search passes. Text that needs more passes is withheld.
+    private static final int MAX_PASSES = 20;
 
     /** One manual redaction anchored to rendered text. */
     public static final class ManualRedaction {
@@ -245,8 +247,9 @@ public final class ManualRedactStore {
                 withhold(doc, redactedAttr);
                 return;
             }
+            Compact compact = secrets.isEmpty() ? null : Compact.of(target.raw);
             for (String secret : secrets) {
-                List<int[]> spans = findAll(target.raw, secret);
+                List<int[]> spans = findCopies(target.raw, compact, secret);
                 if (spans.isEmpty()) {
                     withhold(doc, redactedAttr);
                     return;
@@ -268,39 +271,110 @@ public final class ManualRedactStore {
 
     /**
      * Returns the raw texts behind the recorded texts. It removes each found entry from {@code
-     * pending}. A later selection can contain an earlier replacement, so it repeats the search.
+     * pending}. It searches each recorded text in all views, also after a first match. A match in
+     * one place does not show that the selected place was found.
+     *
+     * <p>The recorded texts keep their order. Each one is searched with the earlier secrets hidden,
+     * as the user saw them. The search repeats until it finds no new secret.
      */
     private static Set<String> findSecrets(
             Set<String> pending, List<TextView> views, String replacement) {
         Set<String> secrets = new LinkedHashSet<>();
-        boolean progress = true;
-        while (progress && !pending.isEmpty()) {
-            progress = false;
-            List<TextView> all = new ArrayList<>(views);
-            if (!secrets.isEmpty()) {
-                for (TextView view : views) {
-                    all.add(view.hide(secrets, replacement));
+        Set<String> found = new HashSet<>();
+        List<TextView> hiddenViews = new ArrayList<>();
+        // The number of secrets that the hidden views hide.
+        int hiddenCount = 0;
+        for (int pass = 0; pass < MAX_PASSES; pass++) {
+            int before = secrets.size();
+            for (String anchor : pending) {
+                if (secrets.size() != hiddenCount) {
+                    hiddenViews.clear();
+                    for (TextView view : views) {
+                        hiddenViews.add(view.hide(secrets, replacement));
+                    }
+                    hiddenCount = secrets.size();
                 }
-            }
-            for (Iterator<String> it = pending.iterator(); it.hasNext(); ) {
-                String anchor = it.next();
-                boolean found = false;
+                List<TextView> all = new ArrayList<>(views);
+                all.addAll(hiddenViews);
                 for (TextView view : all) {
                     for (int[] span : findAll(view.shown, anchor)) {
                         int[] raw = view.toRaw(span[0], span[1]);
                         if (raw[1] > raw[0]) {
                             secrets.add(view.raw.substring(raw[0], raw[1]));
-                            found = true;
+                            found.add(anchor);
                         }
                     }
                 }
-                if (found) {
-                    it.remove();
-                    progress = true;
-                }
+            }
+            if (secrets.size() == before) {
+                pending.removeAll(found);
+                return secrets;
             }
         }
+        // The search did not end. Keep all texts in pending, so the caller withholds the pane.
         return secrets;
+    }
+
+    /**
+     * Returns every copy of a secret. A copy can differ in the white space that the JSON formatter
+     * adds or removes.
+     */
+    private static List<int[]> findCopies(String text, Compact compact, String secret) {
+        List<int[]> spans = findAll(text, secret);
+        String needle = Compact.of(secret).text;
+        for (int[] span : findAll(compact.text, needle)) {
+            spans.add(new int[] {compact.start(span[0]), compact.start(span[1] - 1) + 1});
+        }
+        return spans;
+    }
+
+    /** A text without the white space next to JSON punctuation. */
+    private static final class Compact {
+        private static final String PUNCTUATION = "{}[],:";
+
+        final String text;
+        // The position in the source text of each character that stays.
+        private final int[] positions;
+
+        private Compact(String text, int[] positions) {
+            this.text = text;
+            this.positions = positions;
+        }
+
+        int start(int index) {
+            return positions[index];
+        }
+
+        static Compact of(String source) {
+            StringBuilder out = new StringBuilder(source.length());
+            int[] positions = new int[source.length()];
+            int pos = 0;
+            while (pos < source.length()) {
+                int end = pos;
+                while (end < source.length() && Character.isWhitespace(source.charAt(end))) {
+                    end++;
+                }
+                boolean drop =
+                        end > pos
+                                && (isPunctuation(source, pos - 1) || isPunctuation(source, end));
+                if (!drop) {
+                    // Keep the white space, or keep one character that is not white space.
+                    end = Math.max(end, pos + 1);
+                    for (int i = pos; i < end; i++) {
+                        positions[out.length()] = i;
+                        out.append(source.charAt(i));
+                    }
+                }
+                pos = end;
+            }
+            return new Compact(out.toString(), positions);
+        }
+
+        private static boolean isPunctuation(String text, int index) {
+            return index >= 0
+                    && index < text.length()
+                    && PUNCTUATION.indexOf(text.charAt(index)) >= 0;
+        }
     }
 
     /** Returns every match, and the matches can overlap. */
@@ -334,6 +408,8 @@ public final class ManualRedactStore {
         final String raw;
         final String shown;
         final List<Hidden> hidden;
+        // The compact form of the raw text. The method hide makes it one time.
+        private Compact compact;
 
         TextView(String raw) {
             this(raw, raw, Collections.emptyList());
@@ -384,8 +460,11 @@ public final class ManualRedactStore {
             for (Hidden h : hidden) {
                 spans.add(new int[] {h.rawStart, h.rawEnd});
             }
+            if (compact == null) {
+                compact = Compact.of(raw);
+            }
             for (String text : texts) {
-                spans.addAll(findAll(raw, text));
+                spans.addAll(findCopies(raw, compact, text));
             }
             StringBuilder out = new StringBuilder();
             List<Hidden> result = new ArrayList<>();

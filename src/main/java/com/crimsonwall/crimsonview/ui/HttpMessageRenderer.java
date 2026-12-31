@@ -417,6 +417,16 @@ public class HttpMessageRenderer {
         return hiddenBodyTexts.size() - 1;
     }
 
+    /** Removes the hidden body texts. The renderer must not keep secrets after a render. */
+    void clearHiddenBodyTexts() {
+        hiddenBodyTexts.clear();
+    }
+
+    /** Returns the number of hidden body texts that the renderer holds. */
+    int hiddenBodyTextCount() {
+        return hiddenBodyTexts.size();
+    }
+
     /** Returns the hidden body text at the index, or null. */
     String hiddenBodyText(int index) {
         return (index >= 0 && index < hiddenBodyTexts.size()) ? hiddenBodyTexts.get(index) : null;

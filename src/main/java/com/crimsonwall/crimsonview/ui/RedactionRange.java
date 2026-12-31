@@ -57,6 +57,14 @@ public record RedactionRange(int start, int end, String replacement) {
     }
 
     /**
+     * Returns the time limit for one rule. A long input gets more time, because a slow or busy
+     * machine must not withhold a normal body. The limit is never more than five seconds.
+     */
+    static long budgetMillis(int length) {
+        return Math.min(5_000L, RedactEntry.MATCH_TIMEOUT_MS + length / 500);
+    }
+
+    /**
      * Collects all regex match ranges from the given active entries against {@code input}, then
      * merges overlapping ranges. Each regex match is deadline-protected to stop ReDoS.
      *
@@ -72,8 +80,7 @@ public record RedactionRange(int start, int end, String replacement) {
         if (input == null || input.isEmpty() || activeEntries == null || config == null) {
             return matches;
         }
-        // A long input needs more time. The limit stays below two seconds for each rule.
-        long budget = Math.min(2_000L, RedactEntry.MATCH_TIMEOUT_MS + input.length() / 2_000);
+        long budget = budgetMillis(input.length());
         for (RedactEntry entry : activeEntries) {
             Pattern p = entry.getCompiledPattern();
             if (p == null) {

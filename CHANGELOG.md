@@ -16,6 +16,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - "Copy as Markdown" redacts the status reason phrase.
 - Stored rows load again for a pane that memory dropped. They do not load twice.
 - XML comments and CDATA sections show redactions without marker characters.
+- Manual redaction finds a selection that holds an earlier replacement, also when the same text
+  matches elsewhere.
+- Manual redaction finds a secret that the JSON formatter shows with other white space. It no
+  longer withholds the pane for a secret array.
+- HTML tags and unquoted values show redactions without marker characters. A cut body does not
+  show a part of a marker.
+- The renderer no longer keeps hidden body texts after a render.
+- A large body gets more time for each redaction rule, at most five seconds.
+- Undo and reset change memory and the database in one locked step.
 
 ## [1.0.6] - 2026-12-30
 

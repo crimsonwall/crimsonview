@@ -1798,8 +1798,10 @@ public final class CrimsonViewPanel extends AbstractPanel {
         // A reset already deletes its rows when the user makes it.
         for (int id : allIds) {
             // A store can drop one pane from memory. Read it again, then write this id at once.
-            loadPersistentIfNeeded(id);
-            persistMessageState(id);
+            synchronized (this) {
+                loadPersistentIfNeeded(id);
+                persistMessageState(id);
+            }
         }
     }
 
@@ -1998,21 +2000,38 @@ public final class CrimsonViewPanel extends AbstractPanel {
             return;
         }
         pushUndo(historyId);
-        annotationStore.clearAnnotations(historyId, true);
-        annotationStore.clearAnnotations(historyId, false);
-        manualRedactStore.clearRedactions(historyId, true);
-        manualRedactStore.clearRedactions(historyId, false);
+        removeAllMarks(historyId);
         calloutCounter = 0;
-        AnnotationTable table = extension.getAnnotationTable();
-        if (table != null && extension.getRedactConfig().isPersistentAnnotations()) {
-            table.deleteByHistoryId(historyId);
-        }
         updateUndoButtons();
         renderCurrentMessage(
                 requestScrollPane.getViewport().getViewPosition(),
                 responseScrollPane.getViewport().getViewPosition());
         setStatus(
                 Constant.messages.getString("crimsonview.status.annotationscleared"));
+    }
+
+    /**
+     * Removes the marks from memory and from the database. It is one locked step, so a load on the
+     * API thread cannot add a removed row again.
+     */
+    private synchronized void removeAllMarks(int historyId) {
+        annotationStore.clearAnnotations(historyId, true);
+        annotationStore.clearAnnotations(historyId, false);
+        manualRedactStore.clearRedactions(historyId, true);
+        manualRedactStore.clearRedactions(historyId, false);
+        AnnotationTable table = extension.getAnnotationTable();
+        if (table != null && extension.getRedactConfig().isPersistentAnnotations()) {
+            table.deleteByHistoryId(historyId);
+        }
+    }
+
+    /** Puts a stored state in memory and in the database, as one locked step. */
+    private synchronized void replaceMarks(int historyId, UndoState state) {
+        annotationStore.setAnnotations(historyId, true, state.reqAnnotations);
+        annotationStore.setAnnotations(historyId, false, state.respAnnotations);
+        manualRedactStore.setRedactions(historyId, true, state.reqRedactions);
+        manualRedactStore.setRedactions(historyId, false, state.respRedactions);
+        persistMessageState(historyId);
     }
 
     private UndoState captureState(int historyId) {
@@ -2034,11 +2053,7 @@ public final class CrimsonViewPanel extends AbstractPanel {
     }
 
     private void restoreState(int historyId, UndoState state) {
-        annotationStore.setAnnotations(historyId, true, state.reqAnnotations);
-        annotationStore.setAnnotations(historyId, false, state.respAnnotations);
-        manualRedactStore.setRedactions(historyId, true, state.reqRedactions);
-        manualRedactStore.setRedactions(historyId, false, state.respRedactions);
-        persistMessageState(historyId);
+        replaceMarks(historyId, state);
         updateUndoButtons();
         renderCurrentMessage(
                 requestScrollPane.getViewport().getViewPosition(),

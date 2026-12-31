@@ -149,7 +149,21 @@ public final class BodyBeautifier {
             renderTruncated(doc, bodyBytes, renderer);
             return;
         }
+        // The markers use the hidden texts only during this render.
+        renderer.clearHiddenBodyTexts();
+        try {
+            renderDecodedBody(doc, contentType, bodyBytes, renderer);
+        } finally {
+            renderer.clearHiddenBodyTexts();
+        }
+    }
 
+    /** Decodes, redacts and formats a body that is not too large. */
+    private static void renderDecodedBody(
+            StyledDocument doc,
+            String contentType,
+            byte[] bodyBytes,
+            HttpMessageRenderer renderer) {
         String charset = extractCharset(contentType);
         String body = bytesToString(bodyBytes, charset);
 
@@ -800,9 +814,10 @@ public final class BodyBeautifier {
                 && !Character.isWhitespace(xml.charAt(i))
                 && xml.charAt(i) != '>'
                 && xml.charAt(i) != '/') {
-            i++;
+            // A marker is one unit. Its replacement can contain a delimiter.
+            i = next(xml, i);
         }
-        appendTextTracked(doc, xml.substring(start, i), attrKey, totalInserted);
+        appendRedactedContent(doc, xml.substring(start, i), attrKey, renderer, totalInserted);
 
         int attrCount = 0;
         while (i < len) {
@@ -832,7 +847,8 @@ public final class BodyBeautifier {
             if (attrCount > MAX_XML_ATTRS) {
                 int end = xml.indexOf('>', i);
                 end = (end == -1) ? len : end + 1;
-                appendTextTracked(doc, xml.substring(i, end), attrPunct, totalInserted);
+                appendRedactedContent(
+                        doc, xml.substring(i, end), attrPunct, renderer, totalInserted);
                 i = end;
                 break;
             }
@@ -842,10 +858,12 @@ public final class BodyBeautifier {
                     && xml.charAt(i) != '='
                     && xml.charAt(i) != '>'
                     && !Character.isWhitespace(xml.charAt(i))) {
-                i++;
+                // An unquoted value is read here too, so it can hold a marker.
+                i = next(xml, i);
             }
             if (i > start) {
-                appendTextTracked(doc, xml.substring(start, i), attrNumber, totalInserted);
+                appendRedactedContent(
+                        doc, xml.substring(start, i), attrNumber, renderer, totalInserted);
             }
 
             start = i;
@@ -874,11 +892,11 @@ public final class BodyBeautifier {
                 appendTextTracked(doc, String.valueOf(quote), attrPunct, totalInserted);
                 start = ++i;
                 while (i < len && xml.charAt(i) != quote) {
-                    i++;
+                    i = next(xml, i);
                 }
                 String value = xml.substring(start, i);
                 if (value.length() > MAX_ATTR_VALUE_LENGTH) {
-                    value = value.substring(0, MAX_ATTR_VALUE_LENGTH) + "...";
+                    value = cut(value, MAX_ATTR_VALUE_LENGTH) + "...";
                 }
                 appendRedactedContent(doc, value, attrString, renderer, totalInserted);
                 if (i < len) {
@@ -888,6 +906,24 @@ public final class BodyBeautifier {
             }
         }
         return i;
+    }
+
+    /** Returns the position after the character, or after the marker that starts there. */
+    private static int next(String text, int pos) {
+        if (text.startsWith(REDACT_START, pos)) {
+            int end = text.indexOf(REDACT_END, pos);
+            if (end >= 0) {
+                return end + REDACT_END.length();
+            }
+        }
+        return pos + 1;
+    }
+
+    /** Returns the first part of the text. The cut does not divide a marker. */
+    private static String cut(String text, int limit) {
+        int start = text.lastIndexOf(REDACT_START, limit - 1);
+        boolean inMarker = start >= 0 && next(text, start) > limit;
+        return text.substring(0, inMarker ? start : limit);
     }
 
     private static void appendRedactedContent(
@@ -942,7 +978,7 @@ public final class BodyBeautifier {
     static void renderHtml(StyledDocument doc, String html, HttpMessageRenderer renderer) {
         boolean truncated = html.length() > MAX_HTML_INPUT;
         if (truncated) {
-            html = html.substring(0, MAX_HTML_INPUT);
+            html = cut(html, MAX_HTML_INPUT);
         }
         try {
             highlightXml(doc, html, renderer);
@@ -970,7 +1006,7 @@ public final class BodyBeautifier {
     static void renderPlain(StyledDocument doc, String text, HttpMessageRenderer renderer) {
         SimpleAttributeSet attrPunct = renderer.getAttrPunct();
         if (text.length() > MAX_PLAIN_LENGTH) {
-            String truncated = text.substring(0, MAX_PLAIN_LENGTH);
+            String truncated = cut(text, MAX_PLAIN_LENGTH);
             appendWithRedactSentinels(doc, truncated, attrPunct, renderer);
             appendText(
                     doc,

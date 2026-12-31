@@ -40,8 +40,6 @@ import java.util.regex.Pattern;
 import java.util.regex.PatternSyntaxException;
 import javax.swing.AbstractCellEditor;
 import javax.swing.BorderFactory;
-import javax.swing.Box;
-import javax.swing.BoxLayout;
 import javax.swing.DefaultRowSorter;
 import javax.swing.ImageIcon;
 import javax.swing.JButton;
@@ -188,11 +186,10 @@ public final class OptionsRedactPanel extends AbstractParamPanel {
         addLabeledRow(panel, gc, fontLabel, fontSizeSpinner);
 
         addSectionLabel(panel, gc, "crimsonview.options.general.workflow");
-        JLabel hint =
-                new JLabel(
-                        "<html>"
-                                + Constant.messages.getString("crimsonview.options.general.workflow.hint")
-                                + "</html>");
+        WrapText hint =
+                new WrapText(
+                        Constant.messages.getString(
+                                "crimsonview.options.general.workflow.hint"));
         addFullRow(panel, gc, hint);
 
         JButton resetAllButton =
@@ -252,11 +249,10 @@ public final class OptionsRedactPanel extends AbstractParamPanel {
                 Constant.messages.getString("crimsonview.options.enable.tooltip"));
         addFullRow(panel, gc, enableCheckBox);
 
-        JLabel explanation =
-                new JLabel(
-                        "<html>"
-                                + Constant.messages.getString("crimsonview.options.enable.explanation")
-                                + "</html>");
+        WrapText explanation =
+                new WrapText(
+                        Constant.messages.getString(
+                                "crimsonview.options.enable.explanation"));
         addFullRow(panel, gc, explanation);
 
         JLabel replacementLabel =
@@ -267,11 +263,10 @@ public final class OptionsRedactPanel extends AbstractParamPanel {
         addLabeledRow(panel, gc, replacementLabel, replacementField);
 
         addSectionLabel(panel, gc, "crimsonview.options.redaction.ruleshint");
-        JLabel rulesHint =
-                new JLabel(
-                        "<html>"
-                                + Constant.messages.getString("crimsonview.options.redaction.ruleshint.body")
-                                + "</html>");
+        WrapText rulesHint =
+                new WrapText(
+                        Constant.messages.getString(
+                                "crimsonview.options.redaction.ruleshint.body"));
         addFullRow(panel, gc, rulesHint);
         addVerticalFiller(panel, gc);
         return panel;
@@ -405,12 +400,10 @@ public final class OptionsRedactPanel extends AbstractParamPanel {
                 Constant.messages.getString(
                         "crimsonview.options.persistentannotations.tooltip"));
         addFullRow(panel, gc, persistentAnnotationsCheckBox);
-        JLabel explanation =
-                new JLabel(
-                        "<html>"
-                                + Constant.messages.getString(
-                                        "crimsonview.options.persistentannotations.explanation")
-                                + "</html>");
+        WrapText explanation =
+                new WrapText(
+                        Constant.messages.getString(
+                                "crimsonview.options.persistentannotations.explanation"));
         addFullRow(panel, gc, explanation);
         addVerticalFiller(panel, gc);
         return panel;
@@ -421,11 +414,10 @@ public final class OptionsRedactPanel extends AbstractParamPanel {
         panel.setBorder(BorderFactory.createEmptyBorder(12, 12, 12, 12));
         GridBagConstraints gc = baseConstraints();
         addSectionLabel(panel, gc, "crimsonview.options.tab.about");
-        JLabel about =
-                new JLabel(
-                        "<html><b>CrimsonView</b><br>"
-                                + Constant.messages.getString("crimsonview.options.about.body")
-                                + "</html>");
+        WrapText about =
+                new WrapText(
+                        "Crimson View\n\n"
+                                + Constant.messages.getString("crimsonview.options.about.body"));
         addFullRow(panel, gc, about);
         addVerticalFiller(panel, gc);
         return panel;
@@ -488,7 +480,7 @@ public final class OptionsRedactPanel extends AbstractParamPanel {
                 .addListSelectionListener(e -> updateTestForSelection());
 
         JScrollPane tableScroll = new JScrollPane(redactTable);
-        tableScroll.setPreferredSize(new Dimension(760, 320));
+        tableScroll.setPreferredSize(new Dimension(520, 220));
         tablePanel.add(tableScroll, BorderLayout.CENTER);
         top.add(tablePanel, BorderLayout.CENTER);
         panel.add(top, BorderLayout.CENTER);
@@ -496,8 +488,14 @@ public final class OptionsRedactPanel extends AbstractParamPanel {
         JPanel bottom = new JPanel(new BorderLayout(0, 6));
         bottom.setBorder(BorderFactory.createEmptyBorder(6, 0, 0, 0));
 
-        JPanel toolbar = new JPanel();
-        toolbar.setLayout(new BoxLayout(toolbar, BoxLayout.X_AXIS));
+        // Three rows. One row of these buttons is wider than the options window.
+        JPanel toolbar = new JPanel(new java.awt.GridLayout(3, 1, 0, 4));
+        JPanel editRow = new JPanel(new java.awt.FlowLayout(java.awt.FlowLayout.LEFT, 4, 0));
+        JPanel fileRow = new JPanel(new java.awt.FlowLayout(java.awt.FlowLayout.LEFT, 4, 0));
+        JPanel stateRow = new JPanel(new java.awt.FlowLayout(java.awt.FlowLayout.LEFT, 4, 0));
+        toolbar.add(editRow);
+        toolbar.add(stateRow);
+        toolbar.add(fileRow);
         JButton addButton =
                 new JButton(
                         Constant.messages.getString("crimsonview.options.regex.button.add"));
@@ -510,8 +508,7 @@ public final class OptionsRedactPanel extends AbstractParamPanel {
                         tableModel.addEntry(entry);
                     }
                 });
-        toolbar.add(addButton);
-        toolbar.add(Box.createHorizontalStrut(4));
+        editRow.add(addButton);
 
         JButton editButton =
                 new JButton(
@@ -528,8 +525,7 @@ public final class OptionsRedactPanel extends AbstractParamPanel {
                         tableModel.replaceEntry(row, edited);
                     }
                 });
-        toolbar.add(editButton);
-        toolbar.add(Box.createHorizontalStrut(4));
+        editRow.add(editButton);
 
         JButton removeButton =
                 new JButton(
@@ -559,8 +555,7 @@ public final class OptionsRedactPanel extends AbstractParamPanel {
                         tableModel.removeEntry(row);
                     }
                 });
-        toolbar.add(removeButton);
-        toolbar.add(Box.createHorizontalStrut(8));
+        editRow.add(removeButton);
 
         JButton enableAllButton =
                 new JButton(
@@ -569,16 +564,14 @@ public final class OptionsRedactPanel extends AbstractParamPanel {
                 Constant.messages.getString(
                         "crimsonview.options.regex.button.enableall.tooltip"));
         enableAllButton.addActionListener(e -> setAllEnabled(true));
-        toolbar.add(enableAllButton);
-        toolbar.add(Box.createHorizontalStrut(4));
+        stateRow.add(enableAllButton);
 
         JButton disableAllButton =
                 new JButton(
                         Constant.messages.getString(
                                 "crimsonview.options.regex.button.disableall"));
         disableAllButton.addActionListener(e -> setAllEnabled(false));
-        toolbar.add(disableAllButton);
-        toolbar.add(Box.createHorizontalStrut(8));
+        stateRow.add(disableAllButton);
 
         JButton importButton =
                 new JButton(
@@ -586,8 +579,7 @@ public final class OptionsRedactPanel extends AbstractParamPanel {
         importButton.setToolTipText(
                 Constant.messages.getString("crimsonview.options.regex.button.import.tooltip"));
         importButton.addActionListener(e -> importRules());
-        toolbar.add(importButton);
-        toolbar.add(Box.createHorizontalStrut(4));
+        fileRow.add(importButton);
 
         JButton exportButton =
                 new JButton(
@@ -595,8 +587,7 @@ public final class OptionsRedactPanel extends AbstractParamPanel {
         exportButton.setToolTipText(
                 Constant.messages.getString("crimsonview.options.regex.button.export.tooltip"));
         exportButton.addActionListener(e -> exportRules());
-        toolbar.add(exportButton);
-        toolbar.add(Box.createHorizontalStrut(8));
+        fileRow.add(exportButton);
 
         JButton resetDefaultsButton =
                 new JButton(
@@ -620,7 +611,7 @@ public final class OptionsRedactPanel extends AbstractParamPanel {
                         tableModel.setEntries(defaults);
                     }
                 });
-        toolbar.add(resetDefaultsButton);
+        fileRow.add(resetDefaultsButton);
         bottom.add(toolbar, BorderLayout.NORTH);
 
         JPanel testPanel = new JPanel(new GridBagLayout());
@@ -637,7 +628,7 @@ public final class OptionsRedactPanel extends AbstractParamPanel {
                 new JLabel(Constant.messages.getString("crimsonview.options.regex.test.sample"));
         testPanel.add(sampleLabel, tc);
 
-        sampleField = new JTextField(40);
+        sampleField = new JTextField(24);
         tc.gridx = 1;
         tc.weightx = 1.0;
         sampleLabel.setLabelFor(sampleField);
@@ -649,7 +640,7 @@ public final class OptionsRedactPanel extends AbstractParamPanel {
         tc.weightx = 0;
         testPanel.add(testButton, tc);
 
-        testResult = new JTextArea(3, 40);
+        testResult = new JTextArea(3, 24);
         testResult.setEditable(false);
         testResult.setLineWrap(true);
         testResult.setWrapStyleWord(false);

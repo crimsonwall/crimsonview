@@ -199,7 +199,7 @@ public final class ExtensionCrimsonView extends ExtensionAdaptor {
             }
         });
 
-        LOGGER.info("CrimsonView extension hooked successfully");
+        LOGGER.info("Crimson View extension hooked successfully");
     }
 
     /**

@@ -5,9 +5,14 @@ All notable changes to CrimsonView will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## [1.0.7] - 2026-12-31
+
+### Changed
+
+- The add-on display name now reads "Crimson View" (a space after "Crimson") everywhere it is shown: menus, tabs, dialogs, help and the options title.
 
 ### Fixed
+- The options page shows no HTML source and fits the options window.
 - The annotation table connects to the database that is already open when ZAP starts.
 - Manual redaction works on the raw text. A selection that contains a replacement hides the whole
   secret. It also hides copies that an automatic rule changed. An unknown selection withholds the pane.

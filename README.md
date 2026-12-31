@@ -1,8 +1,8 @@
-# CrimsonView
+# Crimson View
 
 **Document-ready screenshots for penetration testers, without the pain.**
 
-![CrimsonView](https://img.shields.io/badge/version-1.0.6--beta-red)
+![Crimson View](https://img.shields.io/badge/version-1.0.7--beta-red)
 ![ZAP](https://img.shields.io/badge/ZAP-2.17.0%2B-blue)
 ![License](https://img.shields.io/badge/license-Apache%202.0-green)
 
@@ -10,25 +10,25 @@
 
 ## Overview
 
-Let's be honest: nobody got into penetration testing because they love documenting findings. Editing screenshots isn't anyone's idea of fun either. But clients expect professional reports with properly formatted, redacted evidence.
+Nobody got into penetration testing because they love documenting findings. Editing screenshots isn't anyone's idea of fun either. But clients expect professional reports with properly formatted, redacted evidence.
 
-CrimsonView exists to make that part less painful. It's a ZAP add-on that prepares everything for document-ready screenshots—syntax highlighting, automatic redaction of sensitive data, annotations, and light/dark theme export—all while you work.
+Crimson View exists to make that part less painful. It's a ZAP add-on that prepares everything for document-ready screenshots—syntax highlighting, automatic redaction of sensitive data, annotations, and light/dark theme export—all while you work.
 
 ### Why the dark theme?
 
 Pentesters often work through the night to meet tight deadlines. The default dark theme is easy on the eyes during those late-night sessions. But when it's time to generate documentation, screenshots export to a professional light theme that looks great in client reports.
 
-CrimsonView replaces ZAP's default plain text viewers with a syntax-highlighted display, improving readability of requests and responses during security assessments while automatically preparing them for documentation.
+Crimson View replaces ZAP's default plain text viewers with a syntax-highlighted display, improving readability of requests and responses during security assessments while automatically preparing them for documentation.
 
 ---
 
 ## Screenshots
 
-### CrimsonView in ZAP
+### Crimson View in ZAP
 
-![CrimsonView in ZAP](screenshots/zap.jpg)
+![Crimson View in ZAP](screenshots/zap.jpg)
 
-CrimsonView integrated into ZAP showing the syntax-highlighted request/response viewer with dark theme, annotation tools, and redaction controls.
+Crimson View integrated into ZAP showing the syntax-highlighted request/response viewer with dark theme, annotation tools, and redaction controls.
 
 ### Document-Ready Screenshot Example
 
@@ -48,11 +48,11 @@ Every pentester knows the drill: find a vulnerability, get excited, then remembe
 - Manually redact API keys, tokens, and credentials
 - Hope you didn't miss anything sensitive
 
-CrimsonView handles all of this in real-time while you work. Capture exactly what you need, pre-redacted and annotated, then export to a light theme that looks professional in client deliverables.
+Crimson View handles all of this in real-time while you work. Capture exactly what you need, pre-redacted and annotated, then export to a light theme that looks professional in client deliverables.
 
 ### API Analysis and Testing
 
-Minified JSON responses and unformatted XML present challenges during analysis. CrimsonView automatically formats and syntax-highlights these content types, improving efficiency when working with APIs.
+Minified JSON responses and unformatted XML present challenges during analysis. Crimson View automatically formats and syntax-highlights these content types, improving efficiency when working with APIs.
 
 ---
 
@@ -67,7 +67,7 @@ Minified JSON responses and unformatted XML present challenges during analysis. 
 
 ### Automatic Redaction for Document-Ready Screenshots
 
-CrimsonView includes 37 built-in redaction rules that detect and mask sensitive data patterns in real-time:
+Crimson View includes 37 built-in redaction rules that detect and mask sensitive data patterns in real-time:
 
 - Authorization headers with any scheme
 - Cookie and Set-Cookie headers
@@ -77,7 +77,7 @@ CrimsonView includes 37 built-in redaction rules that detect and mask sensitive 
 
 Screenshot redaction is on by default and applies when capturing screenshots and copying the current view, so your evidence is ready for client reports without manual editing. Toggle redaction on/off and add custom regex patterns through the configuration interface. If a rule cannot finish in time, the text is withheld.
 
-Manual redaction hides every copy of the selected text. When CrimsonView cannot find a recorded selection again, it withholds the whole pane.
+Manual redaction hides every copy of the selected text. When Crimson View cannot find a recorded selection again, it withholds the whole pane.
 
 ### Annotations
 
@@ -147,7 +147,7 @@ cd crimsonview
 ./gradlew build
 ```
 
-The output file `crimsonview-beta-1.0.5.zap` is located in `build/zapAddOn/bin/`.
+The output file `crimsonview-beta-1.0.7.zap` is located in `build/zapAddOn/bin/`.
 
 ### Additional Build Options
 
@@ -163,7 +163,7 @@ The output file `crimsonview-beta-1.0.5.zap` is located in `build/zapAddOn/bin/`
 
 ### Redaction Rules
 
-Access via **Tools → Options → CrimsonView → Redaction**:
+Access via **Tools → Options → Crimson View → Redaction**:
 
 - Global redaction enable/disable
 - Replacement text customization (default: `[redacted]`)

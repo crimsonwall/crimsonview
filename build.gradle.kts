@@ -10,7 +10,7 @@ plugins {
 description = "Generate document-ready screenshots for penetration testing reports with automatic redaction, annotations, and light/dark theme export."
 
 zapAddOn {
-    addOnName.set("CrimsonView")
+    addOnName.set("Crimson View")
     addOnStatus.set(AddOnStatus.BETA)
 
     manifest {

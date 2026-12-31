@@ -113,7 +113,7 @@ public final class ApiCrimsonView extends ApiImplementor {
         result.put("file", target.getAbsolutePath());
         result.put("bytes", String.valueOf(bytes));
         LOGGER.info(
-                "CrimsonView API rendered history message {} to {}",
+                "Crimson View API rendered history message {} to {}",
                 historyId,
                 target.getAbsolutePath());
         return new ApiResponseSet<>(name, result);

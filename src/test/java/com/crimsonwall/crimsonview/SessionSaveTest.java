@@ -17,12 +17,19 @@
  */
 package com.crimsonwall.crimsonview;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import com.crimsonwall.crimsonview.db.AnnotationTable;
+import java.sql.Connection;
+import java.sql.DriverManager;
 import org.junit.jupiter.api.Test;
+import org.parosproxy.paros.db.Database;
+import org.parosproxy.paros.db.paros.ParosDatabaseServer;
 import org.parosproxy.paros.model.Session;
 
 /** A save must not clear the annotations of the open session. */
@@ -38,5 +45,23 @@ class SessionSaveTest {
         when(session.getSessionId()).thenReturn(2000L);
         assertFalse(extension.isSameSession(session));
         assertFalse(extension.isSameSession(null));
+    }
+
+    // Uses an in-memory database. ZAP opens the database before it calls hook.
+    @Test
+    void tableIsConnectedToTheDatabaseThatIsAlreadyOpen() throws Exception {
+        Connection conn = DriverManager.getConnection("jdbc:hsqldb:mem:crimson-h1", "SA", "");
+        ParosDatabaseServer server = mock(ParosDatabaseServer.class);
+        when(server.getSingletonConnection()).thenReturn(conn);
+        when(server.getNewConnection()).thenReturn(conn);
+        Database db = mock(Database.class);
+        when(db.getDatabaseServer()).thenReturn(server);
+        AnnotationTable table = new AnnotationTable();
+
+        ExtensionCrimsonView.connectAnnotationTable(db, table);
+        table.insert(7, true, "MANUAL_REDACT", 0, 6, 0, null, "CW-one");
+
+        verify(db).addDatabaseListener(table);
+        assertEquals(1, table.selectByHistoryId(7).size());
     }
 }

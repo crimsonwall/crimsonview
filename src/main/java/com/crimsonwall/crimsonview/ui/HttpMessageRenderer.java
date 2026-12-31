@@ -79,6 +79,15 @@ public class HttpMessageRenderer {
 
     private RedactConfig redactConfig;
 
+    /** Attribute key: the text that a replacement run hides. */
+    static final Object HIDDEN_TEXT = new Object();
+
+    /** Attribute key: the identity of one replacement run. It stops Swing from joining two runs. */
+    static final Object HIDDEN_ID = new Object();
+
+    /** Hidden texts of the current body. The body markers refer to them by index. */
+    private final List<String> hiddenBodyTexts = new ArrayList<>();
+
     /**
      * Constructs a renderer. Callers must invoke {@link #initAttributes()} after construction to
      * populate colour attributes (this keeps the constructor safe from virtual-dispatch
@@ -296,7 +305,8 @@ public class HttpMessageRenderer {
         for (RedactionRange range : merged) {
             appendStyledLineSegment(
                     doc, fullLine, pos, range.start(), nameLen, nameAttr, valueAttr);
-            appendText(doc, range.replacement(), attrRedacted);
+            appendReplacement(
+                    doc, range.replacement(), fullLine.substring(range.start(), range.end()));
             pos = range.end();
         }
         appendStyledLineSegment(doc, fullLine, pos, fullLine.length(), nameLen, nameAttr, valueAttr);
@@ -367,7 +377,8 @@ public class HttpMessageRenderer {
             if (range.start() > pos) {
                 appendText(doc, text.substring(pos, range.start()), defaultAttr);
             }
-            appendText(doc, range.replacement(), attrRedacted);
+            appendReplacement(
+                    doc, range.replacement(), text.substring(range.start(), range.end()));
             pos = range.end();
         }
         if (pos < text.length()) {
@@ -398,6 +409,32 @@ public class HttpMessageRenderer {
             return attrStatus5xx;
         }
         return attrPunct;
+    }
+
+    /** Stores a hidden body text and returns its index. */
+    int addHiddenBodyText(String text) {
+        hiddenBodyTexts.add(text);
+        return hiddenBodyTexts.size() - 1;
+    }
+
+    /** Returns the hidden body text at the index, or null. */
+    String hiddenBodyText(int index) {
+        return (index >= 0 && index < hiddenBodyTexts.size()) ? hiddenBodyTexts.get(index) : null;
+    }
+
+    /** Appends a replacement. The run records the text that it hides. */
+    void appendReplacement(StyledDocument doc, String replacement, String hidden) {
+        appendText(doc, replacement, hiddenAttr(hidden));
+    }
+
+    /** Returns the redacted style with the hidden text attached. */
+    SimpleAttributeSet hiddenAttr(String hidden) {
+        SimpleAttributeSet attr = new SimpleAttributeSet(attrRedacted);
+        if (hidden != null) {
+            attr.addAttribute(HIDDEN_TEXT, hidden);
+            attr.addAttribute(HIDDEN_ID, new Object());
+        }
+        return attr;
     }
 
     /** Removes all content from the given document. */

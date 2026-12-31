@@ -81,7 +81,9 @@ public class AnnotationTable extends ParosAbstractTable {
                     "DELETE FROM " + TABLE_NAME + " WHERE history_id = ?");
             psSelectByHistoryId = conn.prepareStatement(
                     "SELECT is_request, annotation_type, start_pos, length, color_rgb, label,"
-                            + " anchor_text FROM " + TABLE_NAME + " WHERE history_id = ?");
+                            + " anchor_text FROM " + TABLE_NAME + " WHERE history_id = ?"
+                            // Keep the order in which the user made the changes.
+                            + " ORDER BY annotation_id");
         } catch (SQLException e) {
             throw new DatabaseException(e);
         }

@@ -52,6 +52,8 @@ dependencies {
 
 tasks.test {
     useJUnitPlatform()
+    // AWT reads this property once. Set it before the first test starts.
+    systemProperty("java.awt.headless", "true")
 }
 
 spotless {

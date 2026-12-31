@@ -57,6 +57,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Objects;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
@@ -236,7 +237,6 @@ public final class CrimsonViewPanel extends AbstractPanel {
     private transient Color annotationColor = Color.YELLOW;
     private transient AnnotationMode annotationMode = AnnotationMode.NONE;
     private transient int calloutCounter = 0;
-    private final transient Set<Integer> loadedPersistentIds = new HashSet<>();
 
     private enum AnnotationMode { NONE, PENCIL, HIGHLIGHTER, CALLOUT }
 
@@ -1685,14 +1685,15 @@ public final class CrimsonViewPanel extends AbstractPanel {
 
     // Persistence
 
-    private void loadPersistentIfNeeded(int historyId) {
+    /**
+     * Adds the stored rows that memory does not hold. The method reads the database on each call,
+     * because a store can drop one pane from memory. It is synchronized because the API thread and
+     * the Swing thread call it.
+     */
+    private synchronized void loadPersistentIfNeeded(int historyId) {
         AnnotationTable table = extension.getAnnotationTable();
         RedactConfig cfg = extension.getRedactConfig();
         if (table == null || !cfg.isPersistentAnnotations()) {
-            return;
-        }
-        // Load again when the store dropped the entries from memory.
-        if (!loadedPersistentIds.add(historyId) && hasStoredState(historyId)) {
             return;
         }
         List<Object[]> rows = table.selectByHistoryId(historyId);
@@ -1705,7 +1706,17 @@ public final class CrimsonViewPanel extends AbstractPanel {
             String label = row.length > 5 ? (String) row[5] : null;
             String anchor = row.length > 6 ? (String) row[6] : null;
             if ("MANUAL_REDACT".equals(type)) {
-                manualRedactStore.addRedaction(historyId, isRequest, startPos, length, anchor);
+                boolean known =
+                        manualRedactStore.getRedactions(historyId, isRequest).stream()
+                                .anyMatch(
+                                        r ->
+                                                r.getStart() == startPos
+                                                        && r.getLength() == length
+                                                        && Objects.equals(
+                                                                r.getOriginalText(), anchor));
+                if (!known) {
+                    manualRedactStore.addRedaction(historyId, isRequest, startPos, length, anchor);
+                }
             } else {
                 TextAnnotation.Type annType;
                 try {
@@ -1713,26 +1724,32 @@ public final class CrimsonViewPanel extends AbstractPanel {
                 } catch (IllegalArgumentException e) {
                     continue;
                 }
-                annotationStore.addAnnotation(
-                        historyId,
-                        isRequest,
-                        new TextAnnotation(
-                                startPos,
-                                length,
-                                annType,
-                                new Color(colorRgb, true),
-                                label,
-                                anchor));
+                boolean known =
+                        annotationStore.getAnnotations(historyId, isRequest).stream()
+                                .anyMatch(
+                                        x ->
+                                                x.getType() == annType
+                                                        && x.getStart() == startPos
+                                                        && x.getLength() == length
+                                                        && Objects.equals(x.getAnchorText(), anchor)
+                                                        && Objects.equals(x.getLabel(), label));
+                if (!known) {
+                    annotationStore.addAnnotation(
+                            historyId,
+                            isRequest,
+                            new TextAnnotation(
+                                    startPos,
+                                    length,
+                                    annType,
+                                    new Color(colorRgb, true),
+                                    label,
+                                    anchor));
+                }
             }
         }
     }
 
-    private boolean hasStoredState(int historyId) {
-        return annotationStore.getHistoryIds().contains(historyId)
-                || manualRedactStore.getHistoryIds().contains(historyId);
-    }
-
-    private void persistMessageState(int historyId) {
+    private synchronized void persistMessageState(int historyId) {
         if (historyId < 0) {
             return;
         }
@@ -1741,7 +1758,6 @@ public final class CrimsonViewPanel extends AbstractPanel {
         if (table == null || !cfg.isPersistentAnnotations()) {
             return;
         }
-        loadedPersistentIds.add(historyId);
         table.deleteByHistoryId(historyId);
         for (boolean isRequest : new boolean[] {true, false}) {
             for (TextAnnotation ann : annotationStore.getAnnotations(historyId, isRequest)) {
@@ -1781,10 +1797,10 @@ public final class CrimsonViewPanel extends AbstractPanel {
         // Do not delete rows of other ids. The store can drop old entries from memory.
         // A reset already deletes its rows when the user makes it.
         for (int id : allIds) {
-            table.deleteByHistoryId(id);
+            // A store can drop one pane from memory. Read it again, then write this id at once.
+            loadPersistentIfNeeded(id);
+            persistMessageState(id);
         }
-        annotationStore.flushToDb(table);
-        manualRedactStore.flushToDb(table);
     }
 
     /** Loads annotations/redactions for a history ID from the database. */
@@ -1792,7 +1808,6 @@ public final class CrimsonViewPanel extends AbstractPanel {
         if (table == null || !extension.getRedactConfig().isPersistentAnnotations()) {
             return;
         }
-        loadedPersistentIds.remove(historyId);
         loadPersistentIfNeeded(historyId);
     }
 
@@ -1800,7 +1815,6 @@ public final class CrimsonViewPanel extends AbstractPanel {
     public void clearInMemoryStores() {
         annotationStore.clearAll();
         manualRedactStore.clearAll();
-        loadedPersistentIds.clear();
         undoStack.clear();
         redoStack.clear();
         updateUndoButtons();
@@ -1992,7 +2006,6 @@ public final class CrimsonViewPanel extends AbstractPanel {
         AnnotationTable table = extension.getAnnotationTable();
         if (table != null && extension.getRedactConfig().isPersistentAnnotations()) {
             table.deleteByHistoryId(historyId);
-            loadedPersistentIds.add(historyId);
         }
         updateUndoButtons();
         renderCurrentMessage(
@@ -2265,61 +2278,36 @@ public final class CrimsonViewPanel extends AbstractPanel {
         List<ManualRedactStore.ManualRedaction> reds =
                 manualRedactStore.getRedactions(historyId, isRequest);
         if (!reds.isEmpty()) {
-            RedactConfig rules = rendererToUse.getRedactConfig();
             ManualRedactStore.applyToDocument(
                     pane.getStyledDocument(),
                     reds,
                     rendererToUse.getAttrRedacted(),
                     cfg.getReplacementText(),
-                    anchor -> BodyBeautifier.redactBodyPlain(anchor, rules),
-                    anchor -> isHiddenByRules(anchor, msg, isRequest, rules, rendererToUse));
+                    renderRulesView(msg, isRequest, rendererToUse.getRedactConfig()));
         }
     }
 
     /**
-     * Returns true when the automatic rules cover every copy of the text. The check renders the
-     * pane without redaction and runs the rules on it.
+     * Renders one pane with all active rules applied. A recorded selection can come from such a
+     * view, even when the current render has no automatic redaction.
      */
-    private static boolean isHiddenByRules(
-            String anchor,
-            HttpMessage msg,
-            boolean isRequest,
-            RedactConfig rules,
-            HttpMessageRenderer rendererToUse) {
-        if (rules == null || !rules.isEnabled() || rules.getActiveEntries().isEmpty()) {
-            return false;
+    private static StyledDocument renderRulesView(
+            HttpMessage msg, boolean isRequest, RedactConfig rules) {
+        if (rules == null) {
+            return null;
         }
-        RedactConfig plain = rules.copy();
-        plain.setEnabled(false);
-        HttpMessageRenderer raw = new HttpMessageRenderer();
-        raw.setRedactConfig(plain);
-        raw.initAttributes();
+        RedactConfig enabled = rules.copy();
+        enabled.setEnabled(true);
+        HttpMessageRenderer view = new HttpMessageRenderer();
+        view.setRedactConfig(enabled);
+        view.initAttributes();
         StyledDocument doc = new DefaultStyledDocument();
         if (isRequest) {
-            raw.renderRequest(doc, msg.getRequestHeader(), (HttpBody) msg.getRequestBody());
+            view.renderRequest(doc, msg.getRequestHeader(), (HttpBody) msg.getRequestBody());
         } else {
-            raw.renderResponse(doc, msg.getResponseHeader(), (HttpBody) msg.getResponseBody());
+            view.renderResponse(doc, msg.getResponseHeader(), (HttpBody) msg.getResponseBody());
         }
-        String text;
-        try {
-            text = doc.getText(0, doc.getLength());
-        } catch (BadLocationException e) {
-            return false;
-        }
-        List<RedactionRange> ranges =
-                RedactionRange.collectAndMerge(text, rules.getActiveEntries(), rules, 100_000);
-        boolean found = false;
-        int pos = 0;
-        while ((pos = text.indexOf(anchor, pos)) != -1) {
-            int start = pos;
-            int end = pos + anchor.length();
-            if (ranges.stream().noneMatch(r -> r.start() <= start && r.end() >= end)) {
-                return false;
-            }
-            found = true;
-            pos = end;
-        }
-        return found;
+        return doc;
     }
 
     // Find
@@ -3385,7 +3373,7 @@ public final class CrimsonViewPanel extends AbstractPanel {
                     .append(" ")
                     .append(statusCode)
                     .append(" ")
-                    .append((reason != null) ? reason : "")
+                    .append((reason != null) ? redactPlain(reason, config) : "")
                     .append("\n");
 
             List<HttpHeaderField> headers = header.getHeaders();

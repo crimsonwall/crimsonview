@@ -67,7 +67,7 @@ Minified JSON responses and unformatted XML present challenges during analysis. 
 
 ### Automatic Redaction for Document-Ready Screenshots
 
-CrimsonView includes 34 built-in redaction rules that detect and mask sensitive data patterns in real-time:
+CrimsonView includes 37 built-in redaction rules that detect and mask sensitive data patterns in real-time:
 
 - Authorization headers with any scheme
 - Cookie and Set-Cookie headers
@@ -76,6 +76,8 @@ CrimsonView includes 34 built-in redaction rules that detect and mask sensitive 
 - Password, secret, token and session values in headers, JSON, XML, forms, multipart parts and URLs
 
 Screenshot redaction is on by default and applies when capturing screenshots and copying the current view, so your evidence is ready for client reports without manual editing. Toggle redaction on/off and add custom regex patterns through the configuration interface. If a rule cannot finish in time, the text is withheld.
+
+Manual redaction hides every copy of the selected text. When CrimsonView cannot find a recorded selection again, it withholds the whole pane.
 
 ### Annotations
 

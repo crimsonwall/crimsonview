@@ -226,14 +226,33 @@ public class RedactStorage {
         return entries;
     }
 
+    // The start of a rule that matches a secret name.
+    private static final String SECRET_NAME =
+            "(?<![\\w.-])[\\w.-]{0,64}?(?:password|passwd|pwd|secret|token|session|api[_-]?key"
+                    + "|access[_-]?key|private[_-]?key|client[_-]?key|auth[_-]?key|credential|(?<![a-z])(?:auth|pass)(?![a-z]))[\\w.-]{0,64}+";
+
     // Default patterns of earlier releases. They miss common secrets.
-    private static final java.util.Map<String, String> OLD_DEFAULTS =
+    private static final java.util.Map<String, java.util.Set<String>> OLD_DEFAULTS =
             java.util.Map.of(
-                    "Authorization Header", "(?i)(Authorization\\s*:\\s*)(Basic|Bearer|Digest|Negotiate|NTLM)\\s+\\S+",
-                    "Proxy-Authorization Header", "(?i)(Proxy-Authorization\\s*:\\s*)(Basic|Bearer|Digest|Negotiate|NTLM)\\s+\\S+",
-                    "JWT Token", "ey[A-Za-z0-9_-]{10,}\\.ey[A-Za-z0-9/\\\\_-]{10,}\\.[A-Za-z0-9/\\\\_-]*",
-                    "Generic Secret Assignment", "(?i)((?:\"?\\b(?:password|secret|apikey|api_key|refresh_token|access_token|token|auth)\\b\"?\\s*[=:]\\s*)['\"]?)[A-Za-z0-9_\\-./+=]{8,}",
-                    "Access Token in URL", "(?i)((?:access_token|api_key)\\s*[=:]\\s*['\"]?)[A-Za-z0-9_\\-./+=]{8,}");
+                    "Authorization Header",
+                    java.util.Set.of(
+                            "(?i)(Authorization\\s*:\\s*)(Basic|Bearer|Digest|Negotiate|NTLM)\\s+\\S+"),
+                    "Proxy-Authorization Header",
+                    java.util.Set.of(
+                            "(?i)(Proxy-Authorization\\s*:\\s*)(Basic|Bearer|Digest|Negotiate|NTLM)\\s+\\S+"),
+                    "JWT Token",
+                    java.util.Set.of(
+                            "ey[A-Za-z0-9_-]{10,}\\.ey[A-Za-z0-9/\\\\_-]{10,}\\.[A-Za-z0-9/\\\\_-]*"),
+                    "Generic Secret Assignment",
+                    java.util.Set.of(
+                            "(?i)((?:\"?\\b(?:password|secret|apikey|api_key|refresh_token|access_token|token|auth)\\b\"?\\s*[=:]\\s*)['\"]?)[A-Za-z0-9_\\-./+=]{8,}",
+                            "(?i)((?<![\\w.-])[\\w.-]{0,64}?(?:password|passwd|pwd|secret|token|session|api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?key|auth[_-]?key|credential|(?<![a-z])auth(?![a-z]))[\\w.-]{0,64}+[\"']?[ \\t]*[=:][ \\t]*)(?![\\s\"'{\\[])[^\\s\"'&;<]{3,}[^\\s\"'&;<,}\\]]"),
+                    "Access Token in URL",
+                    java.util.Set.of(
+                            "(?i)((?:access_token|api_key)\\s*[=:]\\s*['\"]?)[A-Za-z0-9_\\-./+=]{8,}"),
+                    "Quoted Secret Assignment",
+                    java.util.Set.of(
+                            "(?i)((?<![\\w.-])[\\w.-]{0,64}?(?:password|passwd|pwd|secret|token|session|api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?key|auth[_-]?key|credential|(?<![a-z])auth(?![a-z]))[\\w.-]{0,64}+[\"']?[ \\t]*[=:][ \\t]*[\"'])(?:(?<=\")(?=[^\"\\r\\n])[^\"\\\\\\r\\n]*+(?:\\\\.[^\"\\\\\\r\\n]*+)*+|(?<=')(?=[^'\\r\\n])[^'\\\\\\r\\n]*+(?:\\\\.[^'\\\\\\r\\n]*+)*+)"));
 
     /**
      * Replaces old default patterns with the current ones. A rule that the user changed stays.
@@ -246,8 +265,8 @@ public class RedactStorage {
         List<RedactEntry> current = createDefaults();
         boolean changed = false;
         for (RedactEntry entry : entries) {
-            String old = OLD_DEFAULTS.get(entry.getName());
-            if (old == null || !old.equals(entry.getPattern())) {
+            java.util.Set<String> old = OLD_DEFAULTS.get(entry.getName());
+            if (old == null || !old.contains(entry.getPattern())) {
                 continue;
             }
             for (RedactEntry replacement : current) {
@@ -349,7 +368,7 @@ public class RedactStorage {
         defaults.add(
                 new RedactEntry(
                         "Generic Secret Assignment",
-                        "(?i)((?<![\\w.-])[\\w.-]{0,64}?(?:password|passwd|pwd|secret|token|session|api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?key|auth[_-]?key|credential|(?<![a-z])auth(?![a-z]))[\\w.-]{0,64}+[\"']?[ \\t]*[=:][ \\t]*)(?![\\s\"'{\\[])[^\\s\"'&;<]{3,}[^\\s\"'&;<,}\\]]",
+                        "(?i)((?<![\\w.-])[\\w.-]{0,64}?(?:password|passwd|pwd|secret|token|session|api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?key|auth[_-]?key|credential|(?<![a-z])(?:auth|pass)(?![a-z]))[\\w.-]{0,64}+[\"']?[ \\t]*(?:[=:]|%3D)[ \\t]*)(?![\\s\"'{\\[])[^\\s\"'&;<]{3,}[^\\s\"'&;<,}\\]]",
                         true));
         defaults.add(
                 new RedactEntry(
@@ -399,7 +418,7 @@ public class RedactStorage {
         defaults.add(
                 new RedactEntry(
                         "Quoted Secret Assignment",
-                        "(?i)((?<![\\w.-])[\\w.-]{0,64}?(?:password|passwd|pwd|secret|token|session|api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?key|auth[_-]?key|credential|(?<![a-z])auth(?![a-z]))[\\w.-]{0,64}+[\"']?[ \\t]*[=:][ \\t]*[\"'])(?:(?<=\")(?=[^\"\\r\\n])[^\"\\\\\\r\\n]*+(?:\\\\.[^\"\\\\\\r\\n]*+)*+|(?<=')(?=[^'\\r\\n])[^'\\\\\\r\\n]*+(?:\\\\.[^'\\\\\\r\\n]*+)*+)",
+                        "(?i)((?<![\\w.-])[\\w.-]{0,64}?(?:password|passwd|pwd|secret|token|session|api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?key|auth[_-]?key|credential|(?<![a-z])(?:auth|pass)(?![a-z]))[\\w.-]{0,64}+[\"']?[ \\t]*[=:][ \\t]*[\"'])(?:(?<=\")(?=[^\"\\r\\n])[^\"\\\\\\r\\n]*+(?:\\\\.[^\"\\\\\\r\\n]*+)*+|(?<=')(?=[^'\\r\\n])[^'\\\\\\r\\n]*+(?:\\\\.[^'\\\\\\r\\n]*+)*+)",
                         true));
         defaults.add(
                 new RedactEntry(
@@ -425,6 +444,23 @@ public class RedactStorage {
                 new RedactEntry(
                         "Secret URL Parameter",
                         "(?im)((?:[?&]|^)(?:[\\w-]{0,30}?(?:signature|token|secret|password)|code|sig|key|pwd|passwd|apikey|api_key|sessionid)=)[^&#\\s\"']+",
+                        true));
+        // A JSON document inside a JSON string has a backslash before each quote.
+        defaults.add(
+                new RedactEntry(
+                        "Escaped Secret Assignment",
+                        "(?i)(" + SECRET_NAME + "(\\\\++)[\"'][ \\t]*[=:][ \\t]*\\[?[ \\t]*\\2[\"'])(?:(?!(?<!\\\\)\\2[\"'])[^\r\n])++",
+                        true));
+        defaults.add(
+                new RedactEntry(
+                        "Secret Array Value",
+                        "(?i)(" + SECRET_NAME + "[\"']?[ \\t]*[=:]\\s*\\[)(?:\\s*+(?:\"[^\"\\\\]*+(?:\\\\.[^\"\\\\]*+)*+\"|[^\"\\]\\[{}]++))++",
+                        true));
+        // A form or log value can contain spaces. Hide the text up to the next delimiter.
+        defaults.add(
+                new RedactEntry(
+                        "Password With Spaces",
+                        "(?i)((?<![\\w.-])[\\w.-]{0,64}?(?:password|passwd|pwd)[\\w.-]{0,64}+=)(?![\\s\"'{\\[])[^&;\"'<\r\n]+",
                         true));
         return defaults;
     }

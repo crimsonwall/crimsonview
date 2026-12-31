@@ -150,7 +150,7 @@ public final class ExtensionCrimsonView extends ExtensionAdaptor {
         // Register annotation database table for session persistence
         try {
             annotationTable = new AnnotationTable();
-            Model.getSingleton().getDb().addDatabaseListener(annotationTable);
+            connectAnnotationTable(Model.getSingleton().getDb(), annotationTable);
         } catch (Exception e) {
             LOGGER.warn("Could not register annotation database table", e);
         }
@@ -200,6 +200,16 @@ public final class ExtensionCrimsonView extends ExtensionAdaptor {
         });
 
         LOGGER.info("CrimsonView extension hooked successfully");
+    }
+
+    /**
+     * Registers the table and connects it to the open database. ZAP opens the database before it
+     * calls hook. The listener does not get that first event.
+     */
+    static void connectAnnotationTable(Database db, AnnotationTable table)
+            throws DatabaseException, DatabaseUnsupportedException {
+        db.addDatabaseListener(table);
+        table.databaseOpen(db.getDatabaseServer());
     }
 
     /** Stores the id of the current session. */

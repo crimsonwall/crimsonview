@@ -21,13 +21,16 @@ import com.crimsonwall.crimsonview.db.AnnotationTable;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
-import java.util.function.Predicate;
-import java.util.function.UnaryOperator;
+import javax.swing.text.AttributeSet;
+import javax.swing.text.BadLocationException;
+import javax.swing.text.Element;
 import javax.swing.text.SimpleAttributeSet;
 import javax.swing.text.StyledDocument;
 import org.apache.logging.log4j.LogManager;
@@ -43,7 +46,6 @@ public final class ManualRedactStore {
 
     private static final Logger LOGGER = LogManager.getLogger(ManualRedactStore.class);
     private static final int MAX_STORED_PANES = 500;
-    private static final int MAX_WILDCARD_SPAN = 5_000;
 
     /** One manual redaction anchored to rendered text. */
     public static final class ManualRedaction {
@@ -174,42 +176,38 @@ public final class ManualRedactStore {
     }
 
     /**
-     * Applies stored manual redactions to a {@link StyledDocument}, replacing each recorded span
-     * with the given replacement text in the redacted style.
+     * Applies manual redactions to a document that has no automatic redaction.
+     *
+     * @param doc the document
+     * @param redactions stored redactions
+     * @param redactedAttr style of the replacement text
+     * @param replacementText replacement text
      */
     public static void applyToDocument(
             StyledDocument doc,
             List<ManualRedaction> redactions,
             SimpleAttributeSet redactedAttr,
             String replacementText) {
-        applyToDocument(
-                doc,
-                redactions,
-                redactedAttr,
-                replacementText,
-                UnaryOperator.identity(),
-                anchor -> false);
+        applyToDocument(doc, redactions, redactedAttr, replacementText, null);
     }
 
     /**
-     * Applies manual redactions. Each occurrence of the recorded text is redacted, because the
-     * text can move when the redaction settings differ. When the text cannot be found, the whole
-     * document is withheld.
+     * Applies manual redactions. The method searches for each recorded text in the raw text and in
+     * the text that the user can have seen. It maps each match to the raw text. It then hides every
+     * copy of that raw text. When a recorded text cannot be found, it withholds the document.
      *
-     * @param doc the document
+     * @param doc the document; replacement runs carry the text that they hide
      * @param redactions stored redactions
      * @param redactedAttr style of the replacement text
      * @param replacementText replacement text
-     * @param redactedForm returns the text as the automatic rules show it
-     * @param hiddenByRules returns true when the automatic rules hide every copy of the text
+     * @param rulesView the same message with all active rules applied; can be null
      */
     public static void applyToDocument(
             StyledDocument doc,
             List<ManualRedaction> redactions,
             SimpleAttributeSet redactedAttr,
             String replacementText,
-            UnaryOperator<String> redactedForm,
-            Predicate<String> hiddenByRules) {
+            StyledDocument rulesView) {
         if (doc == null || redactions == null || redactions.isEmpty()) {
             return;
         }
@@ -218,80 +216,249 @@ public final class ManualRedactStore {
             return;
         }
         String replacement = (replacementText != null) ? replacementText : "[redacted]";
-        String fullText;
-        try {
-            fullText = doc.getText(0, docLen);
-        } catch (Exception e) {
-            return;
-        }
         List<int[]> resolved = new ArrayList<>();
-        for (ManualRedaction r : redactions) {
-            String anchor = r.getOriginalText();
-            if (anchor == null || anchor.isEmpty()) {
-                // Old rows have no text. Only the position is known.
-                int start = Math.max(0, Math.min(r.getStart(), docLen - 1));
-                int len = Math.min(Math.max(1, r.getLength()), docLen - start);
-                resolved.add(new int[] {start, start + len});
-                continue;
+        try {
+            TextView target = TextView.of(doc);
+            List<TextView> views = new ArrayList<>();
+            views.add(new TextView(target.raw));
+            views.add(target);
+            if (rulesView != null) {
+                TextView rules = TextView.of(rulesView);
+                views.add(new TextView(rules.raw));
+                views.add(rules);
             }
-            List<int[]> spans = findAll(fullText, anchor);
-            if (spans.isEmpty()) {
-                if (hiddenByRules.test(anchor)) {
-                    continue;
+            Set<String> pending = new LinkedHashSet<>();
+            for (ManualRedaction r : redactions) {
+                String anchor = r.getOriginalText();
+                if (anchor == null || anchor.isEmpty()) {
+                    // Old rows have no text. Only the position is known.
+                    int start = Math.max(0, Math.min(r.getStart(), docLen - 1));
+                    int len = Math.min(Math.max(1, r.getLength()), docLen - start);
+                    resolved.add(new int[] {start, start + len});
+                } else {
+                    pending.add(anchor);
                 }
-                String form = redactedForm.apply(anchor);
-                if (!anchor.equals(form)) {
-                    spans = findAll(fullText, form);
-                }
             }
-            if (spans.isEmpty()) {
-                spans = findAround(fullText, anchor, replacement);
-            }
-            if (spans.isEmpty()) {
+            Set<String> secrets = findSecrets(pending, views, replacement);
+            // A recorded text that stays unknown can be anywhere. Show nothing.
+            if (!pending.isEmpty()) {
                 withhold(doc, redactedAttr);
                 return;
             }
-            resolved.addAll(spans);
+            for (String secret : secrets) {
+                List<int[]> spans = findAll(target.raw, secret);
+                if (spans.isEmpty()) {
+                    withhold(doc, redactedAttr);
+                    return;
+                }
+                for (int[] span : spans) {
+                    // A rule already hides this copy.
+                    if (!target.covers(span[0], span[1])) {
+                        resolved.add(target.toShown(span[0], span[1]));
+                    }
+                }
+            }
+        } catch (BadLocationException e) {
+            LOGGER.warn("Cannot read the document", e);
+            withhold(doc, redactedAttr);
+            return;
         }
         replaceSpans(doc, resolved, redactedAttr, replacement);
     }
 
+    /**
+     * Returns the raw texts behind the recorded texts. It removes each found entry from {@code
+     * pending}. A later selection can contain an earlier replacement, so it repeats the search.
+     */
+    private static Set<String> findSecrets(
+            Set<String> pending, List<TextView> views, String replacement) {
+        Set<String> secrets = new LinkedHashSet<>();
+        boolean progress = true;
+        while (progress && !pending.isEmpty()) {
+            progress = false;
+            List<TextView> all = new ArrayList<>(views);
+            if (!secrets.isEmpty()) {
+                for (TextView view : views) {
+                    all.add(view.hide(secrets, replacement));
+                }
+            }
+            for (Iterator<String> it = pending.iterator(); it.hasNext(); ) {
+                String anchor = it.next();
+                boolean found = false;
+                for (TextView view : all) {
+                    for (int[] span : findAll(view.shown, anchor)) {
+                        int[] raw = view.toRaw(span[0], span[1]);
+                        if (raw[1] > raw[0]) {
+                            secrets.add(view.raw.substring(raw[0], raw[1]));
+                            found = true;
+                        }
+                    }
+                }
+                if (found) {
+                    it.remove();
+                    progress = true;
+                }
+            }
+        }
+        return secrets;
+    }
+
+    /** Returns every match, and the matches can overlap. */
     private static List<int[]> findAll(String text, String anchor) {
         List<int[]> spans = new ArrayList<>();
         int pos = 0;
         while (!anchor.isEmpty() && (pos = text.indexOf(anchor, pos)) != -1) {
             spans.add(new int[] {pos, pos + anchor.length()});
-            pos += anchor.length();
+            pos++;
         }
         return spans;
     }
 
-    /**
-     * Finds text that had a replacement inside it when the user selected it. The parts before and
-     * after the replacement must both exist.
-     */
-    private static List<int[]> findAround(String text, String anchor, String replacement) {
-        List<int[]> spans = new ArrayList<>();
-        int first = replacement.isEmpty() ? -1 : anchor.indexOf(replacement);
-        if (first <= 0) {
-            return spans;
+    /** One hidden part: its place in the raw text and its place in the shown text. */
+    private static final class Hidden {
+        final int rawStart;
+        final int rawEnd;
+        final int shownStart;
+        final int shownEnd;
+
+        Hidden(int rawStart, int rawEnd, int shownStart, int shownEnd) {
+            this.rawStart = rawStart;
+            this.rawEnd = rawEnd;
+            this.shownStart = shownStart;
+            this.shownEnd = shownEnd;
         }
-        String head = anchor.substring(0, first);
-        String tail = anchor.substring(anchor.lastIndexOf(replacement) + replacement.length());
-        if (tail.isEmpty()) {
-            return spans;
+    }
+
+    /** A raw text together with the text that the user sees. */
+    private static final class TextView {
+        final String raw;
+        final String shown;
+        final List<Hidden> hidden;
+
+        TextView(String raw) {
+            this(raw, raw, Collections.emptyList());
         }
-        int pos = 0;
-        while ((pos = text.indexOf(head, pos)) != -1) {
-            int end = text.indexOf(tail, pos + head.length());
-            if (end < 0 || end - pos > MAX_WILDCARD_SPAN) {
-                pos += head.length();
-                continue;
+
+        private TextView(String raw, String shown, List<Hidden> hidden) {
+            this.raw = raw;
+            this.shown = shown;
+            this.hidden = hidden;
+        }
+
+        /** Reads a document. Replacement runs give back the raw text. */
+        static TextView of(StyledDocument doc) throws BadLocationException {
+            String shown = doc.getText(0, doc.getLength());
+            StringBuilder raw = new StringBuilder();
+            List<Hidden> hidden = new ArrayList<>();
+            int pos = 0;
+            while (pos < shown.length()) {
+                Element element = doc.getCharacterElement(pos);
+                int end = Math.min(element.getEndOffset(), shown.length());
+                AttributeSet attrs = element.getAttributes();
+                Object text = attrs.getAttribute(HttpMessageRenderer.HIDDEN_TEXT);
+                if (text == null) {
+                    raw.append(shown, pos, end);
+                    pos = end;
+                    continue;
+                }
+                // Annotations can split one replacement into more than one element.
+                Object id = attrs.getAttribute(HttpMessageRenderer.HIDDEN_ID);
+                while (end < shown.length()) {
+                    Element next = doc.getCharacterElement(end);
+                    if (next.getAttributes().getAttribute(HttpMessageRenderer.HIDDEN_ID) != id) {
+                        break;
+                    }
+                    end = Math.min(next.getEndOffset(), shown.length());
+                }
+                int rawStart = raw.length();
+                raw.append((String) text);
+                hidden.add(new Hidden(rawStart, raw.length(), pos, end));
+                pos = end;
             }
-            spans.add(new int[] {pos, end + tail.length()});
-            pos = end + tail.length();
+            return new TextView(raw.toString(), shown, hidden);
         }
-        return spans;
+
+        /** Returns a view that also hides every copy of the given texts. */
+        TextView hide(Set<String> texts, String replacement) {
+            List<int[]> spans = new ArrayList<>();
+            for (Hidden h : hidden) {
+                spans.add(new int[] {h.rawStart, h.rawEnd});
+            }
+            for (String text : texts) {
+                spans.addAll(findAll(raw, text));
+            }
+            StringBuilder out = new StringBuilder();
+            List<Hidden> result = new ArrayList<>();
+            int pos = 0;
+            for (int[] span : merge(spans)) {
+                out.append(raw, pos, span[0]);
+                int start = out.length();
+                out.append(replacement);
+                result.add(new Hidden(span[0], span[1], start, out.length()));
+                pos = span[1];
+            }
+            out.append(raw.substring(pos));
+            return new TextView(raw, out.toString(), result);
+        }
+
+        boolean covers(int rawStart, int rawEnd) {
+            return hidden.stream().anyMatch(h -> h.rawStart <= rawStart && h.rawEnd >= rawEnd);
+        }
+
+        /** Maps a shown range to the raw text. A range that touches a replacement takes all. */
+        int[] toRaw(int start, int end) {
+            int rawStart = start;
+            int rawEnd = end;
+            for (Hidden h : hidden) {
+                int shift = h.rawEnd - h.shownEnd;
+                if (h.shownEnd <= start) {
+                    rawStart = start + shift;
+                } else if (h.shownStart <= start) {
+                    rawStart = h.rawStart;
+                }
+                if (h.shownEnd <= end) {
+                    rawEnd = end + shift;
+                } else if (h.shownStart < end) {
+                    rawEnd = h.rawEnd;
+                }
+            }
+            return new int[] {rawStart, rawEnd};
+        }
+
+        /** Maps a raw range to the shown text. A range that touches a replacement takes all. */
+        int[] toShown(int start, int end) {
+            int shownStart = start;
+            int shownEnd = end;
+            for (Hidden h : hidden) {
+                int shift = h.shownEnd - h.rawEnd;
+                if (h.rawEnd <= start) {
+                    shownStart = start + shift;
+                } else if (h.rawStart <= start) {
+                    shownStart = h.shownStart;
+                }
+                if (h.rawEnd <= end) {
+                    shownEnd = end + shift;
+                } else if (h.rawStart < end) {
+                    shownEnd = h.shownEnd;
+                }
+            }
+            return new int[] {shownStart, shownEnd};
+        }
+    }
+
+    /** Sorts the spans and joins the spans that overlap. */
+    private static List<int[]> merge(List<int[]> spans) {
+        spans.sort((a, b) -> Integer.compare(a[0], b[0]));
+        List<int[]> merged = new ArrayList<>();
+        for (int[] span : spans) {
+            int[] last = merged.isEmpty() ? null : merged.get(merged.size() - 1);
+            if (last != null && span[0] < last[1]) {
+                last[1] = Math.max(last[1], span[1]);
+            } else {
+                merged.add(new int[] {span[0], span[1]});
+            }
+        }
+        return merged;
     }
 
     private static void withhold(StyledDocument doc, SimpleAttributeSet attr) {
@@ -310,16 +477,7 @@ public final class ManualRedactStore {
             List<int[]> spans,
             SimpleAttributeSet attr,
             String replacement) {
-        spans.sort((a, b) -> Integer.compare(a[0], b[0]));
-        List<int[]> merged = new ArrayList<>();
-        for (int[] span : spans) {
-            int[] last = merged.isEmpty() ? null : merged.get(merged.size() - 1);
-            if (last != null && span[0] < last[1]) {
-                last[1] = Math.max(last[1], span[1]);
-            } else {
-                merged.add(span);
-            }
-        }
+        List<int[]> merged = merge(spans);
         for (int i = merged.size() - 1; i >= 0; i--) {
             int start = merged.get(i)[0];
             int end = merged.get(i)[1];
@@ -327,7 +485,9 @@ public final class ManualRedactStore {
                 doc.remove(start, end - start);
                 doc.insertString(start, replacement, attr);
             } catch (Exception e) {
-                LOGGER.debug("Failed to apply manual redaction", e);
+                LOGGER.warn("Failed to apply manual redaction", e);
+                withhold(doc, attr);
+                return;
             }
         }
     }

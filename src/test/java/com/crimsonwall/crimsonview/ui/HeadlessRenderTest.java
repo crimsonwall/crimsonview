@@ -17,16 +17,26 @@
  */
 package com.crimsonwall.crimsonview.ui;
 
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.Mockito.CALLS_REAL_METHODS;
+import static org.mockito.Mockito.mockStatic;
 
 import com.crimsonwall.crimsonview.ExtensionCrimsonView;
+import com.crimsonwall.crimsonview.redact.RedactStorage;
 import java.io.File;
 import java.lang.reflect.Method;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
 import java.util.ResourceBundle;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.mockito.MockedStatic;
 import org.parosproxy.paros.Constant;
 import org.parosproxy.paros.network.HttpMessage;
 import org.parosproxy.paros.network.HttpRequestHeader;
@@ -39,23 +49,60 @@ class HeadlessRenderTest {
 
     @Test
     void screenshotRendersWithoutDisplay() throws Exception {
-        System.setProperty("java.awt.headless", "true");
+        CrimsonViewPanel panel = newPanel();
+        assertNotNull(renderMethod().invoke(panel, message(), -1));
+    }
+
+    private static CrimsonViewPanel newPanel() {
         Constant.setZapHome(tempDir.toString());
         Constant.messages = new I18N(Locale.ENGLISH);
         Constant.messages.addMessageBundle(
                 "crimsonview",
                 ResourceBundle.getBundle(
                         "com.crimsonwall.crimsonview.resources.Messages", Locale.ENGLISH));
-        CrimsonViewPanel panel = new CrimsonViewPanel(new ExtensionCrimsonView());
-        HttpMessage message =
-                new HttpMessage(
-                        new HttpRequestHeader(
-                                "GET https://crimsonwall.com/ HTTP/1.1\r\n"
-                                        + "Host: crimsonwall.com\r\n\r\n"));
+        ExtensionCrimsonView extension = new ExtensionCrimsonView();
+        CrimsonViewPanel panel = new CrimsonViewPanel(extension);
+        lastExtension = extension;
+        return panel;
+    }
+
+    private static ExtensionCrimsonView lastExtension;
+
+    private static HttpMessage message() throws Exception {
+        return new HttpMessage(
+                new HttpRequestHeader(
+                        "GET https://crimsonwall.com/cb?access_token=CW-abcdefgh123456 HTTP/1.1\r\n"
+                                + "Host: crimsonwall.com\r\n\r\n"));
+    }
+
+    private static Method renderMethod() throws NoSuchMethodException {
         Method render =
                 CrimsonViewPanel.class.getDeclaredMethod(
                         "renderScreenshot", HttpMessage.class, int.class);
         render.setAccessible(true);
-        assertNotNull(render.invoke(panel, message, -1));
+        return render;
+    }
+
+    // Proves that the render path gives the caption the redacted document.
+    @Test
+    void screenshotCaptionComesFromTheRedactedDocument() throws Exception {
+        CrimsonViewPanel panel = newPanel();
+        ExtensionCrimsonView extension = lastExtension;
+        extension.getRedactConfig().setScreenshotCaption(true);
+        extension.getRedactConfig().setEntries(RedactStorage.createDefaults());
+        List<String> captions = new ArrayList<>();
+        try (MockedStatic<CrimsonViewPanel> mocked =
+                mockStatic(CrimsonViewPanel.class, CALLS_REAL_METHODS)) {
+            mocked.when(() -> CrimsonViewPanel.buildCaption(any(), anyBoolean(), any()))
+                    .thenAnswer(
+                            call -> {
+                                String caption = (String) call.callRealMethod();
+                                captions.add(caption);
+                                return caption;
+                            });
+            renderMethod().invoke(panel, message(), -1);
+        }
+        assertFalse(captions.isEmpty());
+        assertTrue(captions.stream().noneMatch(c -> c.contains("CW-abcdefgh123456")));
     }
 }

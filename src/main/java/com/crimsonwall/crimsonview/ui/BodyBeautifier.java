@@ -75,6 +75,9 @@ public final class BodyBeautifier {
     /** End sentinel for a redacted span. */
     static final String REDACT_END = "]\001";
 
+    /** Separates the hidden text index from the replacement in a marker. */
+    private static final char INDEX_MARK = '\002';
+
     /** Thread-local factory hardened against XXE and XML bombs. */
     private static final ThreadLocal<TransformerFactory> TRANSFORMER_FACTORY =
             ThreadLocal.withInitial(
@@ -248,7 +251,7 @@ public final class BodyBeautifier {
             return body;
         }
 
-        return buildRedactedStringWithSentinels(input, merged).toString();
+        return buildRedactedStringWithSentinels(input, merged, renderer).toString();
     }
 
     /**
@@ -295,14 +298,20 @@ public final class BodyBeautifier {
 
     /** Builds the redacted output string with sentinel-wrapped replacement for colour tracking. */
     private static StringBuilder buildRedactedStringWithSentinels(
-            String input, List<RedactionRange> merged) {
+            String input, List<RedactionRange> merged, HttpMessageRenderer renderer) {
         StringBuilder result = new StringBuilder(input.length() + 64);
         int pos = 0;
         for (RedactionRange range : merged) {
             if (range.start() > pos) {
                 result.append(input, pos, range.start());
             }
-            result.append(REDACT_START).append(range.replacement()).append(REDACT_END);
+            // The renderer keeps the hidden text. The marker holds only its index.
+            int index = renderer.addHiddenBodyText(input.substring(range.start(), range.end()));
+            result.append(REDACT_START)
+                    .append(index)
+                    .append(INDEX_MARK)
+                    .append(range.replacement())
+                    .append(REDACT_END);
             pos = range.end();
         }
         if (pos < input.length()) {
@@ -404,6 +413,17 @@ public final class BodyBeautifier {
         for (int i = 0; i < len; i++) {
             char c = json.charAt(i);
 
+            // Copy a redaction marker unchanged, inside and outside strings.
+            if (c == '\001') {
+                int end = json.indexOf(REDACT_END, i);
+                if (end >= 0) {
+                    out.append(json, i, end + REDACT_END.length());
+                    i = end + REDACT_END.length() - 1;
+                    escape = false;
+                    continue;
+                }
+            }
+
             if (escape) {
                 out.append(c);
                 if (c == 'u' && i + 4 < len) {
@@ -426,16 +446,6 @@ public final class BodyBeautifier {
             if (inString) {
                 out.append(c);
                 continue;
-            }
-
-            // Pass through embedded redaction sentinel sequences unchanged
-            if (c == '\001') {
-                int end = json.indexOf(REDACT_END, i);
-                if (end >= 0) {
-                    out.append(json, i, end + REDACT_END.length());
-                    i = end + REDACT_END.length() - 1;
-                    continue;
-                }
             }
 
             switch (c) {
@@ -498,7 +508,6 @@ public final class BodyBeautifier {
         SimpleAttributeSet attrNumber = renderer.getAttrNumber();
         SimpleAttributeSet attrBoolNull = renderer.getAttrBoolNull();
         SimpleAttributeSet attrPunct = renderer.getAttrPunct();
-        SimpleAttributeSet attrRedacted = renderer.getAttrRedacted();
 
         int i = 0;
         int len = json.length();
@@ -508,8 +517,7 @@ public final class BodyBeautifier {
             if (c == '\001' && json.startsWith(REDACT_START, i)) {
                 int end = json.indexOf(REDACT_END, i);
                 if (end >= 0) {
-                    String replacement = json.substring(i + REDACT_START.length(), end);
-                    appendText(doc, replacement, attrRedacted);
+                    appendMarker(doc, json.substring(i + REDACT_START.length(), end), renderer);
                     i = end + REDACT_END.length();
                     continue;
                 }
@@ -537,7 +545,7 @@ public final class BodyBeautifier {
                 normal.append('"');
                 while (i < len) {
                     char sc = json.charAt(i);
-                    if (sc == '\\' && i + 1 < len) {
+                    if (sc == '\\' && i + 1 < len && json.charAt(i + 1) != '\001') {
                         normal.append(json, i, i + 2);
                         i += 2;
                         continue;
@@ -578,10 +586,11 @@ public final class BodyBeautifier {
                 }
                 SimpleAttributeSet base = isKey ? attrKey : attrString;
                 for (int s = 0; s < segments.size(); s++) {
-                    appendText(
-                            doc,
-                            segments.get(s),
-                            redacted.get(s).booleanValue() ? attrRedacted : base);
+                    if (redacted.get(s).booleanValue()) {
+                        appendMarker(doc, segments.get(s), renderer);
+                    } else {
+                        appendText(doc, segments.get(s), base);
+                    }
                 }
                 continue;
             }
@@ -692,7 +701,6 @@ public final class BodyBeautifier {
         SimpleAttributeSet attrNumber = renderer.getAttrNumber();
         SimpleAttributeSet attrPunct = renderer.getAttrPunct();
         SimpleAttributeSet attrOffset = renderer.getAttrOffset();
-        SimpleAttributeSet attrRedacted = renderer.getAttrRedacted();
 
         int[] totalInserted = {0};
         int i = 0;
@@ -707,8 +715,11 @@ public final class BodyBeautifier {
             if (xml.charAt(i) == '\001' && xml.startsWith(REDACT_START, i)) {
                 int end = xml.indexOf(REDACT_END, i);
                 if (end >= 0) {
-                    String replacement = xml.substring(i + REDACT_START.length(), end);
-                    appendTextTracked(doc, replacement, attrRedacted, totalInserted);
+                    appendMarkerTracked(
+                            doc,
+                            xml.substring(i + REDACT_START.length(), end),
+                            renderer,
+                            totalInserted);
                     i = end + REDACT_END.length();
                     continue;
                 }
@@ -717,10 +728,12 @@ public final class BodyBeautifier {
             if (i + 3 < len && xml.charAt(i) == '<' && xml.startsWith("<!--", i)) {
                 int end = xml.indexOf("-->", i + 4);
                 end = (end == -1) ? len - 3 : end + 3;
-                appendTextTracked(
+                // This section can hold redaction markers.
+                appendRedactedContent(
                         doc,
                         xml.substring(i, Math.min(end, i + MAX_XML_HIGHLIGHT_TOTAL)),
                         attrOffset,
+                        renderer,
                         totalInserted);
                 i = end;
                 continue;
@@ -728,10 +741,12 @@ public final class BodyBeautifier {
             if (i + 8 < len && xml.startsWith("<![CDATA[", i)) {
                 int end = xml.indexOf("]]>", i + 9);
                 end = (end == -1) ? len - 3 : end + 3;
-                appendTextTracked(
+                // This section can hold redaction markers.
+                appendRedactedContent(
                         doc,
                         xml.substring(i, Math.min(end, i + MAX_XML_HIGHLIGHT_TOTAL)),
                         attrString,
+                        renderer,
                         totalInserted);
                 i = end;
                 continue;
@@ -747,7 +762,7 @@ public final class BodyBeautifier {
                                 attrString,
                                 attrNumber,
                                 attrPunct,
-                                attrRedacted,
+                                renderer,
                                 totalInserted);
                 continue;
             }
@@ -769,7 +784,7 @@ public final class BodyBeautifier {
             SimpleAttributeSet attrString,
             SimpleAttributeSet attrNumber,
             SimpleAttributeSet attrPunct,
-            SimpleAttributeSet attrRedacted,
+            HttpMessageRenderer renderer,
             int[] totalInserted) {
         appendTextTracked(doc, "<", attrPunct, totalInserted);
         i++;
@@ -865,7 +880,7 @@ public final class BodyBeautifier {
                 if (value.length() > MAX_ATTR_VALUE_LENGTH) {
                     value = value.substring(0, MAX_ATTR_VALUE_LENGTH) + "...";
                 }
-                appendRedactedContent(doc, value, attrString, attrRedacted, totalInserted);
+                appendRedactedContent(doc, value, attrString, renderer, totalInserted);
                 if (i < len) {
                     appendTextTracked(doc, String.valueOf(quote), attrPunct, totalInserted);
                     i++;
@@ -879,13 +894,42 @@ public final class BodyBeautifier {
             StyledDocument doc,
             String text,
             SimpleAttributeSet defaultAttr,
-            SimpleAttributeSet attrRedacted,
+            HttpMessageRenderer renderer,
             int[] totalInserted) {
         scanSentinels(
                 text,
-                defaultAttr,
-                attrRedacted,
-                (content, attr) -> appendTextTracked(doc, content, attr, totalInserted));
+                content -> appendTextTracked(doc, content, defaultAttr, totalInserted),
+                marker -> appendMarkerTracked(doc, marker, renderer, totalInserted));
+    }
+
+    /** Appends the replacement of one marker. The marker text is the index and the replacement. */
+    private static void appendMarker(
+            StyledDocument doc, String marker, HttpMessageRenderer renderer) {
+        int mark = marker.indexOf(INDEX_MARK);
+        renderer.appendReplacement(doc, marker.substring(mark + 1), hiddenFor(marker, renderer));
+    }
+
+    /** Same as appendMarker, but it counts the characters against the display limit. */
+    private static void appendMarkerTracked(
+            StyledDocument doc, String marker, HttpMessageRenderer renderer, int[] total) {
+        int mark = marker.indexOf(INDEX_MARK);
+        appendTextTracked(
+                doc,
+                marker.substring(mark + 1),
+                renderer.hiddenAttr(hiddenFor(marker, renderer)),
+                total);
+    }
+
+    private static String hiddenFor(String marker, HttpMessageRenderer renderer) {
+        int mark = marker.indexOf(INDEX_MARK);
+        if (mark <= 0) {
+            return null;
+        }
+        try {
+            return renderer.hiddenBodyText(Integer.parseInt(marker.substring(0, mark)));
+        } catch (NumberFormatException e) {
+            return null;
+        }
     }
 
     /**
@@ -925,16 +969,15 @@ public final class BodyBeautifier {
      */
     static void renderPlain(StyledDocument doc, String text, HttpMessageRenderer renderer) {
         SimpleAttributeSet attrPunct = renderer.getAttrPunct();
-        SimpleAttributeSet attrRedacted = renderer.getAttrRedacted();
         if (text.length() > MAX_PLAIN_LENGTH) {
             String truncated = text.substring(0, MAX_PLAIN_LENGTH);
-            appendWithRedactSentinels(doc, truncated, attrPunct, attrRedacted);
+            appendWithRedactSentinels(doc, truncated, attrPunct, renderer);
             appendText(
                     doc,
                     String.format(TRUNCATION_NOTE, MAX_PLAIN_LENGTH),
                     renderer.getAttrOffset());
         } else {
-            appendWithRedactSentinels(doc, text, attrPunct, attrRedacted);
+            appendWithRedactSentinels(doc, text, attrPunct, renderer);
         }
     }
 
@@ -942,36 +985,37 @@ public final class BodyBeautifier {
             StyledDocument doc,
             String text,
             SimpleAttributeSet defaultAttr,
-            SimpleAttributeSet attrRedacted) {
-        scanSentinels(text, defaultAttr, attrRedacted, (content, attr) -> appendText(doc, content, attr));
+            HttpMessageRenderer renderer) {
+        scanSentinels(
+                text,
+                content -> appendText(doc, content, defaultAttr),
+                marker -> appendMarker(doc, marker, renderer));
     }
 
     /**
-     * Scans {@code text} for embedded redaction sentinel sequences and invokes {@code appender} for
-     * each plain or redacted segment in order.
+     * Scans {@code text} for embedded redaction markers. It sends each plain part to {@code plain}
+     * and the content of each marker to {@code marker}, in order.
      */
     private static void scanSentinels(
             String text,
-            SimpleAttributeSet defaultAttr,
-            SimpleAttributeSet attrRedacted,
-            SegmentAppender appender) {
+            java.util.function.Consumer<String> plain,
+            java.util.function.Consumer<String> marker) {
         int pos = 0;
         while (pos < text.length()) {
             int startIdx = text.indexOf(REDACT_START, pos);
             if (startIdx < 0) {
-                appender.append(text.substring(pos), defaultAttr);
+                plain.accept(text.substring(pos));
                 break;
             }
             if (startIdx > pos) {
-                appender.append(text.substring(pos, startIdx), defaultAttr);
+                plain.accept(text.substring(pos, startIdx));
             }
             int endIdx = text.indexOf(REDACT_END, startIdx);
             if (endIdx < 0) {
-                appender.append(text.substring(startIdx), defaultAttr);
+                plain.accept(text.substring(startIdx));
                 break;
             }
-            String replacement = text.substring(startIdx + REDACT_START.length(), endIdx);
-            appender.append(replacement, attrRedacted);
+            marker.accept(text.substring(startIdx + REDACT_START.length(), endIdx));
             pos = endIdx + REDACT_END.length();
         }
     }
@@ -1016,7 +1060,8 @@ public final class BodyBeautifier {
      * @return the text with sentinel control characters removed
      */
     private static String sanitizeSentinels(String input) {
-        return input.indexOf('\001') >= 0 ? input.replace("\001", "") : input;
+        String out = input.indexOf('\001') >= 0 ? input.replace("\001", "") : input;
+        return out.indexOf(INDEX_MARK) >= 0 ? out.replace(String.valueOf(INDEX_MARK), "") : out;
     }
 
     private static void appendText(StyledDocument doc, String text, SimpleAttributeSet attr) {
@@ -1045,10 +1090,5 @@ public final class BodyBeautifier {
             doc.insertString(doc.getLength(), text, attr);
         } catch (Exception ignored) {
         }
-    }
-
-    /** Functional interface for appending a styled text segment to a document. */
-    private interface SegmentAppender {
-        void append(String text, SimpleAttributeSet attr);
     }
 }

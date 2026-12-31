@@ -169,7 +169,10 @@ class ReviewRegressionTest {
     }
 
     @Test
-    @Timeout(value = 10, unit = TimeUnit.SECONDS)
+    @Timeout(
+            value = 10,
+            unit = TimeUnit.SECONDS,
+            threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
     void loneMarkerByteDoesNotStopTheRenderer() {
         HttpMessageRenderer renderer = new HttpMessageRenderer();
         renderer.setRedactConfig(new RedactConfig());
@@ -211,5 +214,129 @@ class ReviewRegressionTest {
                 new SimpleAttributeSet(),
                 "[redacted]");
         assertEquals(RedactionRange.withheldNote(), text(doc));
+    }
+
+    // Renders a response body, then applies one manual redaction for each anchor.
+    private static String manual(
+            String contentType, String body, boolean rulesOn, RedactConfig rules, String... anchors)
+            throws Exception {
+        StyledDocument target = render(contentType, body, rulesOn ? rules : new RedactConfig());
+        List<ManualRedactStore.ManualRedaction> list = new ArrayList<>();
+        for (String anchor : anchors) {
+            list.add(new ManualRedactStore.ManualRedaction(0, anchor.length(), anchor));
+        }
+        ManualRedactStore.applyToDocument(
+                target,
+                list,
+                new SimpleAttributeSet(),
+                "[redacted]",
+                render(contentType, body, rules));
+        return text(target);
+    }
+
+    private static StyledDocument render(String contentType, String body, RedactConfig config) {
+        HttpMessageRenderer renderer = new HttpMessageRenderer();
+        renderer.setRedactConfig(config);
+        renderer.initAttributes();
+        StyledDocument doc = new DefaultStyledDocument();
+        BodyBeautifier.renderBody(doc, contentType, body.getBytes(), renderer);
+        return doc;
+    }
+
+    private static RedactConfig jwtRule() {
+        return config(
+                List.of(
+                        new RedactEntry(
+                                "crimson-jwt",
+                                "ey[A-Za-z]{4,}\\.[A-Za-z]{4,}\\.[A-Za-z]+",
+                                true)));
+    }
+
+    @Test
+    void selectionWithAReplacementHidesTheWholeSecret() throws Exception {
+        String body = "tok eyCWhead.CWpayload.CWsig. end";
+        for (String type : new String[] {"text/plain", "text/html", "application/xml"}) {
+            String wrapped = type.endsWith("xml") ? "<a>" + body + "</a>" : body;
+            for (boolean rulesOn : new boolean[] {false, true}) {
+                String out = manual(type, wrapped, rulesOn, jwtRule(), "tok [redacted].");
+                assertFalse(out.contains("CWpayload"), out);
+                assertFalse(out.contains("CWsig"), out);
+                assertTrue(out.contains("end"), out);
+            }
+        }
+        String json =
+                manual(
+                        "application/json",
+                        "{\"a\":\"tok eyCWhead.CWpayload.CWsig.\",\"b\":1}",
+                        false,
+                        jwtRule(),
+                        "\"tok [redacted].\"");
+        assertFalse(json.contains("CWsig"), json);
+        assertTrue(json.contains("\"b\""), json);
+    }
+
+    @Test
+    void manualRedactionAlsoCoversACopyThatARuleChanged() throws Exception {
+        RedactConfig rules =
+                config(List.of(new RedactEntry("crimson-kv", "(password=)\\S+", true)));
+        String body = "password=CW-abc def\nnote CW-abc def";
+        String out = manual("text/plain", body, true, rules, "CW-abc def");
+        assertFalse(out.contains("def"), out);
+        assertFalse(out.contains("CW-abc"), out);
+    }
+
+    @Test
+    void selectionThatStartsOnAReplacementKeepsTheOtherText() throws Exception {
+        String out =
+                manual("text/plain", "x CW-one b y", false, defaults(), "CW-one", "[redacted] b");
+        assertEquals("x [redacted] y", out);
+    }
+
+    @Test
+    void unknownAnchorWithAReplacementWithholds() throws Exception {
+        String out = manual("text/plain", "CW-a CW-b", false, defaults(), "gone [redacted].");
+        assertEquals(RedactionRange.withheldNote(), out);
+    }
+
+    @Test
+    void escapedAndEncodedSecretsAreRedacted() {
+        RedactConfig config = defaults();
+        String[][] cases = {
+            {"{\"data\":\"{\\\"password\\\":\\\"CWnested1\\\"}\"}", "CWnested1"},
+            {
+                "{\"data\":\"{\\\"password\\\": \\\"CWa\\\\\\\"CWtail\\\"}\"}",
+                "CWtail"
+            },
+            {"next=%2Fx%3Fpassword%3DCWenc12345", "CWenc12345"},
+            {"user_pass=CWuserpass1", "CWuserpass1"},
+            {"{\"pass\": \"CWpassvalue\"}", "CWpassvalue"},
+            {"{\"passwords\":[\"CWarrayvalue\"]}", "CWarrayvalue"},
+            {"{\"passwords\": [\n \"CWa]x\", \"CWsecond\"\n]}", "CWsecond"},
+            {"password=CW secret words&x=1", "words"},
+        };
+        for (String[] c : cases) {
+            String out = BodyBeautifier.redactBodyPlain(c[0], config);
+            assertFalse(out.contains(c[1]), c[0] + " -> " + out);
+        }
+        assertTrue(RedactStorage.createDefaults().stream()
+                .allMatch(e -> e.getValidationError() == null));
+    }
+
+    @Test
+    void rulesOfTheLastReleaseAreUpgraded() {
+        List<RedactEntry> stored = new ArrayList<>();
+        stored.add(
+                new RedactEntry(
+                        "Generic Secret Assignment",
+                        "(?i)((?<![\\w.-])[\\w.-]{0,64}?(?:password|passwd|pwd|secret|token|session|api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?key|auth[_-]?key|credential|(?<![a-z])auth(?![a-z]))[\\w.-]{0,64}+[\"']?[ \\t]*[=:][ \\t]*)(?![\\s\"'{\\[])[^\\s\"'&;<]{3,}[^\\s\"'&;<,}\\]]",
+                        true));
+        RedactConfig old = new RedactConfig();
+        old.setEntries(stored);
+        old.saveEntries();
+        RedactConfig loaded = new RedactConfig();
+        loaded.load();
+        String out =
+                BodyBeautifier.redactBodyPlain("user_pass=CWuserpass1", config(loaded.getEntries()));
+        assertFalse(out.contains("CWuserpass1"), out);
     }
 }

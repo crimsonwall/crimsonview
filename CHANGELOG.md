@@ -5,6 +5,18 @@ All notable changes to CrimsonView will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Fixed
+- The annotation table connects to the database that is already open when ZAP starts.
+- Manual redaction works on the raw text. A selection that contains a replacement hides the whole
+  secret. It also hides copies that an automatic rule changed. An unknown selection withholds the pane.
+- Default rules cover escaped JSON, `%3D` separators, `pass` names, secret arrays and password
+  values with spaces. Unchanged 1.0.6 default rules are upgraded.
+- "Copy as Markdown" redacts the status reason phrase.
+- Stored rows load again for a pane that memory dropped. They do not load twice.
+- XML comments and CDATA sections show redactions without marker characters.
+
 ## [1.0.6] - 2026-12-30
 
 ### Fixed

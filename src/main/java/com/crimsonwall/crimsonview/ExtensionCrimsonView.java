@@ -64,7 +64,8 @@ public final class ExtensionCrimsonView extends ExtensionAdaptor {
     private volatile OptionsRedactPanel optionsPanel;
     private volatile RedactConfig redactConfig;
     private volatile AnnotationTable annotationTable;
-    private volatile long lastSessionId = -1;
+    /** Shows if a session change was a save or an open. */
+    private final SessionData sessionData = new SessionData();
 
     private static ImageIcon cachedIcon;
 
@@ -210,22 +211,20 @@ public final class ExtensionCrimsonView extends ExtensionAdaptor {
             throws DatabaseException, DatabaseUnsupportedException {
         db.addDatabaseListener(table);
         table.databaseOpen(db.getDatabaseServer());
+        table.follow(db::getDatabaseServer);
     }
 
-    /** Stores the id of the current session. */
+    /** Stores the data of the current session. */
     void rememberSession(Session session) {
         if (session != null) {
-            lastSessionId = session.getSessionId();
+            sessionData.remember(session);
         }
     }
 
-    /** Returns true when the session is the one that was last stored. */
+    /** Returns true when ZAP holds the data that was last stored, as after a save. */
     boolean isSameSession(Session session) {
-        boolean same = session != null && session.getSessionId() == lastSessionId;
-        rememberSession(session);
-        if (session == null) {
-            lastSessionId = -1;
-        }
+        boolean same = sessionData.isSame(session);
+        sessionData.remember(session);
         return same;
     }
 

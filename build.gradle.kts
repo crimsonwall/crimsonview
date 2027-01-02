@@ -52,6 +52,10 @@ dependencies {
 
 tasks.test {
     useJUnitPlatform()
+    // Use a throwaway home. The tests must not change the real ZAP home of the user.
+    val zapTestHome = layout.buildDirectory.dir("test-zap-home").get().asFile
+    systemProperty("user.home", zapTestHome.absolutePath)
+    doFirst { zapTestHome.mkdirs() }
     // AWT reads this property once. Set it before the first test starts.
     systemProperty("java.awt.headless", "true")
 }
@@ -79,6 +83,20 @@ spotless {
              * limitations under the License.
              */
             """.trimIndent(),
+        )
+    }
+}
+
+// The zaproxy plugin also checks the format of each properties file. Gradle caches and build
+// output of each level are not source, for example buildSrc/.gradle in a fresh copy.
+spotless {
+    format("properties") {
+        targetExclude(
+            "**/Messages_*_*.properties",
+            "**/gradle.properties",
+            "**/gradle-wrapper.properties",
+            "**/.gradle/**",
+            "**/build/**",
         )
     }
 }

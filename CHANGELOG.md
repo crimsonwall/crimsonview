@@ -5,6 +5,15 @@ All notable changes to CrimsonView will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- Grey buttons have the colours of the panel also with the ZAP look (FlatLaf). They were white.
+- Annotations and manual redactions of a saved session load again when you open the session.
+- Marks of a "Save as" copy do not stay when you open the original again.
+- Marks that you make after "Snapshot session" are saved.
+
 ## [1.0.7] - 2026-12-31
 
 ### Changed

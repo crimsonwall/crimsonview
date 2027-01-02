@@ -24,9 +24,12 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.Supplier;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.parosproxy.paros.db.DatabaseException;
+import org.parosproxy.paros.db.DatabaseServer;
+import org.parosproxy.paros.db.DatabaseUnsupportedException;
 import org.parosproxy.paros.db.DbUtils;
 import org.parosproxy.paros.db.paros.ParosAbstractTable;
 
@@ -40,11 +43,47 @@ public class AnnotationTable extends ParosAbstractTable {
 
     private static final Logger LOGGER = LogManager.getLogger(AnnotationTable.class);
 
-    private static final String TABLE_NAME = "crimsonview_annotations";
+    // Use upper case. DbUtils.hasTable compares the case, and HSQLDB saves names in upper case.
+    // With lower case, each open of a saved session tries to create the table again and fails.
+    private static final String TABLE_NAME = "CRIMSONVIEW_ANNOTATIONS";
 
     private PreparedStatement psInsert;
     private PreparedStatement psDeleteByHistoryId;
     private PreparedStatement psSelectByHistoryId;
+
+    /** Gives the database server that ZAP uses now. It is null until {@link #follow}. */
+    private Supplier<DatabaseServer> current;
+
+    /** The database server that the statements are for. */
+    private DatabaseServer connected;
+
+    /**
+     * Makes the table connect again when ZAP has a new database server. ZAP removes all database
+     * listeners when it closes a database. After a snapshot it tells no extension.
+     */
+    public synchronized void follow(Supplier<DatabaseServer> server) {
+        current = server;
+    }
+
+    @Override
+    public synchronized void databaseOpen(DatabaseServer server)
+            throws DatabaseException, DatabaseUnsupportedException {
+        super.databaseOpen(server);
+        connected = server;
+    }
+
+    /** Connects to the present database when it is not the one of the statements. */
+    private void reconnectWhenReplaced() {
+        DatabaseServer now = current == null ? null : current.get();
+        if (now == null || now == connected) {
+            return;
+        }
+        try {
+            databaseOpen(now);
+        } catch (DatabaseException | DatabaseUnsupportedException e) {
+            LOGGER.warn("Could not connect the annotation table to the new database", e);
+        }
+    }
 
     @Override
     protected synchronized void reconnect(Connection conn) throws DatabaseException {
@@ -142,6 +181,7 @@ public class AnnotationTable extends ParosAbstractTable {
             int colorRgb,
             String label,
             String anchorText) {
+        reconnectWhenReplaced();
         if (psInsert == null) {
             LOGGER.warn("Annotation table is not connected; cannot persist annotation");
             return;
@@ -164,6 +204,7 @@ public class AnnotationTable extends ParosAbstractTable {
 
     /** Deletes all annotation rows for the given history ID. */
     public synchronized void deleteByHistoryId(int historyId) {
+        reconnectWhenReplaced();
         if (psDeleteByHistoryId == null) {
             return;
         }
@@ -183,6 +224,7 @@ public class AnnotationTable extends ParosAbstractTable {
      */
     public synchronized List<Object[]> selectByHistoryId(int historyId) {
         List<Object[]> result = new ArrayList<>();
+        reconnectWhenReplaced();
         if (psSelectByHistoryId == null) {
             return result;
         }

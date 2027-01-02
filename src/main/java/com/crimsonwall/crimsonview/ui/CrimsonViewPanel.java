@@ -900,6 +900,13 @@ public final class CrimsonViewPanel extends AbstractPanel {
             }
             button.setForeground(foreground);
             button.setBorder(selected ? selectedBorder : normalBorder);
+            // FlatLaf paints a grey button white. Give it the colours of the panel. Other looks
+            // ignore this.
+            button.putClientProperty(
+                    "FlatLaf.style",
+                    isLightModeEnabled()
+                            ? "disabledBackground: #f3f3f7; disabledText: #969aa4"
+                            : "disabledBackground: #32363e; disabledText: #7d8592");
         }
         for (JCheckBox cb : styledCheckBoxes) {
             cb.setForeground(fg);
